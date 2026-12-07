@@ -407,8 +407,8 @@ argus/
 
 | 文档 | 说明 |
 |------|------|
-| [贡献与协作指南](CONTRIBUTING.md) | Issue 闭环、分支模型、验证矩阵、PR 阻断条件、发布与 Hotfix 流程 |
-| [AI/Codex 代理指令](AGENTS.md) | Codex/AI 协作硬约束、Definition of Done 和验证要求 |
+| [贡献与协作指南](CONTRIBUTING.md) | 分支规范、提交与 PR 约定、安全底线、验证与合并要求 |
+| [AI/Codex 代理指令](AGENTS.md) | 全局五域架构概览、安全与状态红线、协作 Skill 入口与验证矩阵 |
 | [安全策略](SECURITY.md) | 漏洞报告方式、支持版本、安全范围和安全港原则 |
 | [生产部署指南](deploy/README.md) | v0.1.0 发行包构建、服务器安装、Agent 接入和卸载流程 |
 | [项目结构](docs/project-structure.md) | 目录结构与组件职责 |
@@ -430,8 +430,8 @@ argus/
 
 - `main` 作为唯一稳定主线
 - 所有开发从 `feat/*`、`fix/*`、`refactor/*` 等短生命周期分支发起
-- 非平凡改动先建 Issue，并在 PR 中关联闭环
-- PR 必须记录验证结果、风险、回滚方式和安全检查
+- 有对应 Issue 时在 PR 中关联；无 Issue 时直接在 PR 中说明变更背景与原因即可
+- PR 须包含变更对比（Before / After）、验证记录与风险回滚，并在 Review 阶段完成安全审查
 - 仅在需要版本冻结时创建 `release/*`
 - 线上紧急修复使用 `hotfix/*`
 

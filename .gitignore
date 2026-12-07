@@ -13,6 +13,8 @@ server/argus-server
 
 # Output files
 /datas/
+/scanner/datas/
+/scanner/cmd/cli/datas/
 *.log
 
 # IDEs
@@ -52,6 +54,8 @@ vendor/
 /server/release/
 /data/
 /server/data/
+/server/deploy/data/
+/server/internal/api/data/
 /runtime/
 **/node_modules
 
