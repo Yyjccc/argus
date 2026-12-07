@@ -31,14 +31,10 @@ jobs:
       database: ${{ steps.plan.outputs.database }}
       frontend: ${{ steps.plan.outputs.frontend }}
     steps:
-      - name: Checkout
-        if: github.event_name == 'pull_request'
-        uses: actions/checkout@v4
-
       - name: Path filter
         if: github.event_name == 'pull_request'
         id: filter
-        uses: dorny/paths-filter@v3
+        uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
         with:
           filters: |
             shell_contracts:
@@ -53,11 +49,25 @@ jobs:
               - 'shared/proto/**'
               - 'go.mod'
               - 'go.sum'
+              - 'shared/proto/go.mod'
+              - 'shared/proto/go.sum'
+              - 'server/go.mod'
+              - 'server/go.sum'
+              - 'mcp/go.mod'
+              - 'mcp/go.sum'
               - 'go.work'
               - 'go.work.sum'
               - '.github/workflows/ci.yml'
             go_proto:
               - 'shared/proto/**'
+              - 'go.mod'
+              - 'go.sum'
+              - 'shared/proto/go.mod'
+              - 'shared/proto/go.sum'
+              - 'server/go.mod'
+              - 'server/go.sum'
+              - 'mcp/go.mod'
+              - 'mcp/go.sum'
               - 'go.work'
               - 'go.work.sum'
               - '.github/workflows/ci.yml'
@@ -65,11 +75,29 @@ jobs:
               - 'server/**'
               - 'shared/proto/**'
               - 'mcp/**'
+              - 'deploy/db/**'
+              - 'scanner/common/config/**'
+              - 'go.mod'
+              - 'go.sum'
+              - 'shared/proto/go.mod'
+              - 'shared/proto/go.sum'
+              - 'server/go.mod'
+              - 'server/go.sum'
+              - 'mcp/go.mod'
+              - 'mcp/go.sum'
               - 'go.work'
               - 'go.work.sum'
               - '.github/workflows/ci.yml'
             go_mcp:
               - 'mcp/**'
+              - 'go.mod'
+              - 'go.sum'
+              - 'shared/proto/go.mod'
+              - 'shared/proto/go.sum'
+              - 'server/go.mod'
+              - 'server/go.sum'
+              - 'mcp/go.mod'
+              - 'mcp/go.sum'
               - 'go.work'
               - 'go.work.sum'
               - '.github/workflows/ci.yml'
@@ -82,8 +110,15 @@ jobs:
               - 'deploy/db-init.sh'
               - 'deploy/tests/db-init-container.sh'
               - 'server/internal/db/**'
+              - 'shared/proto/**'
+              - 'go.mod'
+              - 'go.sum'
+              - 'shared/proto/go.mod'
+              - 'shared/proto/go.sum'
               - 'server/go.mod'
               - 'server/go.sum'
+              - 'mcp/go.mod'
+              - 'mcp/go.sum'
               - 'go.work'
               - 'go.work.sum'
               - 'Makefile'
