@@ -1,5 +1,7 @@
 name: CI
 
+# PR 按改动区域按需运行；push 到 main 或手动 workflow_dispatch 跑全量。
+# 汇总门禁 `Verify` 放行因路径未触及而 `skipped` 的任务，任何 failure / cancelled 均阻断。
 on:
   push:
     branches:
@@ -11,15 +13,129 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect changed areas
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      shell_contracts: ${{ steps.plan.outputs.shell_contracts }}
+      run_go: ${{ steps.plan.outputs.run_go }}
+      go_matrix: ${{ steps.plan.outputs.go_matrix }}
+      database: ${{ steps.plan.outputs.database }}
+      frontend: ${{ steps.plan.outputs.frontend }}
+    steps:
+      - name: Checkout
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+
+      - name: Path filter
+        if: github.event_name == 'pull_request'
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            shell_contracts:
+              - 'deploy/**'
+              - 'scripts/**'
+              - 'build.sh'
+              - 'Makefile'
+              - '.github/workflows/ci.yml'
+            go_root:
+              - 'scanner/**'
+              - 'tools/**'
+              - 'shared/proto/**'
+              - 'go.mod'
+              - 'go.sum'
+              - 'go.work'
+              - 'go.work.sum'
+              - '.github/workflows/ci.yml'
+            go_proto:
+              - 'shared/proto/**'
+              - 'go.work'
+              - 'go.work.sum'
+              - '.github/workflows/ci.yml'
+            go_server:
+              - 'server/**'
+              - 'shared/proto/**'
+              - 'mcp/**'
+              - 'go.work'
+              - 'go.work.sum'
+              - '.github/workflows/ci.yml'
+            go_mcp:
+              - 'mcp/**'
+              - 'go.work'
+              - 'go.work.sum'
+              - '.github/workflows/ci.yml'
+            go_yaksha:
+              - 'yaksha/**'
+              - 'shared/proto/**'
+              - '.github/workflows/ci.yml'
+            database:
+              - 'deploy/db/**'
+              - 'deploy/db-init.sh'
+              - 'deploy/tests/db-init-container.sh'
+              - 'server/internal/db/**'
+              - 'server/go.mod'
+              - 'server/go.sum'
+              - 'go.work'
+              - 'go.work.sum'
+              - 'Makefile'
+              - '.github/workflows/ci.yml'
+            frontend:
+              - 'server-ui/**'
+              - '.github/workflows/ci.yml'
+
+      - name: Build execution plan
+        id: plan
+        env:
+          IS_FULL: ${{ github.event_name != 'pull_request' }}
+          FILTER_SHELL: ${{ steps.filter.outputs.shell_contracts }}
+          FILTER_ROOT: ${{ steps.filter.outputs.go_root }}
+          FILTER_PROTO: ${{ steps.filter.outputs.go_proto }}
+          FILTER_SERVER: ${{ steps.filter.outputs.go_server }}
+          FILTER_MCP: ${{ steps.filter.outputs.go_mcp }}
+          FILTER_YAKSHA: ${{ steps.filter.outputs.go_yaksha }}
+          FILTER_DB: ${{ steps.filter.outputs.database }}
+          FILTER_UI: ${{ steps.filter.outputs.frontend }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+
+          full = os.environ.get("IS_FULL", "false") == "true"
+
+          def enabled(key):
+              return full or os.environ.get(key, "false") == "true"
+
+          shards = [
+              ("FILTER_ROOT", {"name": "root", "directory": ".", "gowork": "auto"}),
+              ("FILTER_PROTO", {"name": "proto", "directory": "shared/proto", "gowork": "auto"}),
+              ("FILTER_SERVER", {"name": "server", "directory": "server", "gowork": "auto"}),
+              ("FILTER_MCP", {"name": "mcp", "directory": "mcp", "gowork": "auto"}),
+              ("FILTER_YAKSHA", {"name": "yaksha", "directory": "yaksha", "gowork": "off"}),
+          ]
+          matrix = [cfg for key, cfg in shards if enabled(key)]
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"shell_contracts={'true' if enabled('FILTER_SHELL') else 'false'}\n")
+              f.write(f"run_go={'true' if matrix else 'false'}\n")
+              f.write(f"go_matrix={json.dumps(matrix, separators=(',', ':'))}\n")
+              f.write(f"database={'true' if enabled('FILTER_DB') else 'false'}\n")
+              f.write(f"frontend={'true' if enabled('FILTER_UI') else 'false'}\n")
+          PY
+
   static:
     name: Static contracts
+    needs: changes
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -31,9 +147,11 @@ jobs:
         run: make brand-check
 
       - name: Deploy shell contracts
+        if: needs.changes.outputs.shell_contracts == 'true'
         run: make deploy-test
 
       - name: Deploy shell contracts on legacy bash 3.2
+        if: needs.changes.outputs.shell_contracts == 'true'
         run: |
           # bash 4.4 之前，set -u 会把空数组视为未绑定变量；
           # 宿主 bash 通常 >= 4.4，需在旧 bash 上才能真正复现该缺陷。
@@ -43,26 +161,14 @@ jobs:
 
   go-tests:
     name: Go tests (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.run_go == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: root
-            directory: .
-            gowork: auto
-          - name: proto
-            directory: shared/proto
-            gowork: auto
-          - name: server
-            directory: server
-            gowork: auto
-          - name: mcp
-            directory: mcp
-            gowork: auto
-          - name: yaksha
-            directory: yaksha
-            gowork: 'off'
+        include: ${{ fromJSON(needs.changes.outputs.go_matrix) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -100,7 +206,10 @@ jobs:
 
   database:
     name: Database schema
+    needs: changes
+    if: needs.changes.outputs.database == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:16
@@ -134,7 +243,10 @@ jobs:
 
   frontend:
     name: Frontend
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -169,17 +281,31 @@ jobs:
   verify:
     name: Verify
     if: always()
-    needs: [static, go-tests, database, frontend]
+    needs: [changes, static, go-tests, database, frontend]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - name: Require every CI shard
+      - name: Require every active CI shard to pass
         env:
-          STATIC_RESULT: ${{ needs.static.result }}
-          GO_RESULT: ${{ needs.go-tests.result }}
-          DATABASE_RESULT: ${{ needs.database.result }}
-          FRONTEND_RESULT: ${{ needs.frontend.result }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
-          test "$STATIC_RESULT" = success
-          test "$GO_RESULT" = success
-          test "$DATABASE_RESULT" = success
-          test "$FRONTEND_RESULT" = success
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          bad = []
+          for name, job in needs.items():
+              result = job.get("result")
+              print(f"{name}: {result}")
+              if result not in ("success", "skipped"):
+                  bad.append(f"{name}={result}")
+
+          if needs.get("changes", {}).get("result") != "success":
+              bad.append("changes-must-succeed")
+
+          if bad:
+              print("FAILED:", ", ".join(sorted(set(bad))), file=sys.stderr)
+              sys.exit(1)
+          PY
