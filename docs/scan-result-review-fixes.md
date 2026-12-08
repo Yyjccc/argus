@@ -2,7 +2,7 @@
 
 ## Scope
 
-Local-only maintenance at the owner's explicit request; no issue/PR/commit or remote sync is created. Existing uncommitted work is preserved. No database migration or historical asset rewrite is required.
+This document records the HTTP probing and Sentinel review behavior in the integration branch. It contains synthetic evidence only. Historical records remain in the database; probe behavior applies to newly deployed Scanner/Agent builds and review behavior to newly deployed Server builds.
 
 ## HTTP probing
 
@@ -11,6 +11,8 @@ Normal homepage probes now follow HTTP redirect responses synchronously through 
 Redirects, script jumps and protocol correction share the original timeout, cancellation and URL visit set. At most eight follow-ups are admitted per original input; at most one same-port protocol correction is admitted. Each runner keeps its existing retry and response-size limits. Favicon work is optional: it runs only for successful responses, on a cloned request, at the original endpoint, with at most one second or one quarter of the remaining input deadline (whichever is smaller). It cannot mutate the primary URL, fetch cross-origin icons or consume the entire remaining deadline and erase an otherwise usable response. This is a locally reproduced budget-starvation factor, not proof that every recorded HTTP timeout had that cause. The original target budget is not raised.
 
 A bare 400/403 or generic timeout is not evidence of the wrong scheme. Only explicit plaintext-to-TLS response wording or an explicit TLS-to-plaintext transport error triggers correction. Hostname, path, query and destination port are preserved, keeping Host and TLS SNI aligned. Transport errors are never emitted as status-zero Web assets.
+
+The HTTP probe phase omits a 400 result when the other scheme returns a different HTTP status for the same hostname, path and query. The comparison pairs responses on the same port or on the standard HTTP 80 and HTTPS 443 ports. Standalone 400 responses and pairs where both responses are 400 remain in the results.
 
 ## Sentinel review
 
@@ -26,19 +28,17 @@ The default minimum is ten completed samples **per task, tenant, project and age
 
 A high aggregate failure ratio is only a candidate: at least ten usable network/success samples and the configured ratio are needed, plus two explicit rate-limit/block samples, or at least three connection failures and a sufficiently populated same-agent preceding-window baseline worsening by 0.3. Missing evidence/baselines are logged as insufficient, not a ban. Events remain pending for review; cooldown deduplication is per agent for task-scoped signals. The reported 2/3 case produces no incident even if those failures contain a 429.
 
-## Limits and rollout
+## Verification and rollout
 
-No active tasks are rebuilt and no services are restarted by this change. New probe behavior requires rebuilding/deploying scanner/agent components; sentinel behavior requires a server rebuild. Existing completed evidence is not retroactively re-probed. Full domain lineage reconstruction, historical dedup backfill, arbitrary cross-IP/CDN grouping and autonomous omission-driven policy changes are separate work.
+New probe behavior requires rebuilding/deploying scanner/agent components; sentinel behavior requires a server rebuild. Existing completed evidence is not retroactively re-probed. Full domain lineage reconstruction, historical dedup backfill, arbitrary cross-IP/CDN grouping and autonomous omission-driven policy changes are separate work.
 
-Rollback only this maintenance delta, preserving earlier local edits. Before deployment run the focused tests plus the broader repository validation matrix; do not deploy unverified unrelated working-tree changes wholesale.
+Local verification covered Firefox-driven profile browsing, grouped members and port search; project XLSX export and import, invalid-file rejection and new-project import; and a loopback CLI probe that persisted one usable 200 result without a paired 400. A manually fixed vulnerability was changed to open before the workbook update was corrected; repeating the same import preserved fixed afterward. A synthetic database was initialized at 610 and a separate 607 baseline was upgraded through 608–610 with the repository migration script, preserving the seeded asset and candidate.
 
-## Sanitized evidence replay
+Rollback requires restoring the affected application and scanner/agent builds, with database rollback according to the migration runbook. Before deployment run the focused tests plus the broader repository validation matrix. These checks are concrete evidence for the listed paths, not a guarantee that all edge cases are bug-free.
 
-Offline regression cases were distilled from the read-only, sanitized ECS export sampled on 2026-11-24. No customer URLs, task IDs, raw bodies, credentials or full export were added to tests. The observed 400 samples lacked Host/SNI/TLS-error/body evidence and therefore must not trigger speculative scheme correction. Same-port HTTP-to-HTTPS 302s are explicit protocol evidence, while changed-host/port destinations remain evidence-only. Stored title hashes, certificate-subject DN hashes and observation hashes are not body hashes or certificate fingerprints.
+## XLSX import disposition
 
-The reported small window contained heartbeat-expired attempts and a separate successful `DONE` attempt, not confirmed HTTP blocking. Regression cases cover both this exact failure category and HTTP phase-budget exhaustion. Repeated detector log ticks are not evidence of multiple inserted incidents. Existing canceled tasks remain canceled; no replay sends customer requests.
-
-## Sanitized evidence replay
+Workbook import retains the status of an existing vulnerability in the destination project, including fixed and ignored states, while new findings use the status supplied by the workbook. This avoids changing an operator's review decision when importing updated scan evidence.
 
 Offline regression cases were distilled from the read-only, sanitized ECS export sampled on 2026-11-24. No customer URLs, task IDs, raw bodies, credentials or full export were added to tests. The observed 400 samples lacked Host/SNI/TLS-error/body evidence and therefore must not trigger speculative scheme correction. Same-port HTTP-to-HTTPS 302s are explicit protocol evidence, while changed-host/port destinations remain evidence-only. Stored title hashes, certificate-subject DN hashes and observation hashes are not body hashes or certificate fingerprints.
 

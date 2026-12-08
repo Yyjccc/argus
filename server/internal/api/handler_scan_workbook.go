@@ -490,9 +490,11 @@ func upsertWorkbookVulnerabilities(tx *gorm.DB, rows []db.Vulnerability) error {
 	if len(rows) == 0 {
 		return nil
 	}
+	// The workbook supplies the status for inserts. Existing findings keep
+	// their disposition from the project, including fixed and ignored states.
 	return tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "project_id"}, {Name: "target"}, {Name: "plugin"}},
-		DoUpdates: clause.AssignmentColumns([]string{"severity", "payload", "request", "response", "description", "reference", "matched_at", "updated_at", "status", "host", "port"}),
+		DoUpdates: clause.AssignmentColumns([]string{"severity", "payload", "request", "response", "description", "reference", "matched_at", "updated_at", "host", "port"}),
 	}).CreateInBatches(rows, projectDataImportBatchSize).Error
 }
 

@@ -64,7 +64,7 @@
 | 结果查询 | 漏洞、资产、指纹、融合画像接口 | `server/internal/api/router.go` |
 | 统计接口 | 首页五维统计 + 趋势 / 严重度 / 任务结果统计 / 最近高危漏洞 | `server/internal/api/router.go` `server/internal/db/stats.go` |
 | WebSocket Hub | 结果批量写入与 EXP 执行状态的服务端广播 | `server/internal/api/ws.go` |
-| 报表导出 | 漏洞 / 资产 / 指纹 CSV 导出；扫描结果五表 `.xlsx` 导入（接入 `POST /projects/import`）与导出 | `server/internal/api/routes.go` `server/internal/api/handler_results.go` `server/internal/api/handler_scan_workbook.go` `server/internal/scanworkbook` |
+| 报表导出 | 漏洞 / 资产 / 指纹 CSV 导出；扫描结果五表 `.xlsx` 导入（接入 `POST /projects/import`）与导出。合并已有漏洞时保留项目中的处置状态，新漏洞使用工作簿中的状态 | `server/internal/api/routes.go` `server/internal/api/handler_results.go` `server/internal/api/handler_scan_workbook*.go` `server/internal/scanworkbook` |
 | 系统管理 | 用户 CRUD、MCP 接入治理、构建产物列表、Agent 日志查询、Agent 日志告警与归档 | `server/internal/api/router.go` |
 | AI Copilot | 全局 AI 助手、多轮对话、流式输出、在线/离线 Agent 上下文感知 | `server/internal/ai/` `server/internal/api/ai_handlers.go` |
 | AI 工具链 (Tool Calling) | Nuclei 文档检索、知识库查询、POC / EXP 分析审查、执行诊断、节点容量分析 | `server/internal/ai/tools_builtins.go` `server/internal/api/ai_tools.go` |
@@ -120,8 +120,8 @@
 | Dashboard | 基础概览、真实趋势/严重度/任务结果/高危漏洞统计、WebSocket heartbeat 与重连刷新可用 |
 | NodeManagement | 节点状态、标签、负载、空闲槽位展示可用 |
 | TaskManagement | 任务创建 / 查询 / 暂停 / 恢复 / 停止 / 归档可用；详情页支持增加批次、更新配置、批次暂停/恢复/停止/重试/归档，以及查看不可变 Attempt 历史 |
-| TaskResults | 漏洞 / 资产 / 指纹结果查看可用 |
-| ProfilesView | 融合画像查询可用 |
+| TaskResults | 漏洞 / 资产 / 指纹结果查看；支持结果筛选、指纹成员与证据分页、资产血缘和 XLSX 导出 |
+| ProfilesView | 融合画像支持按主机、漏洞、指纹、Web 和端口分组，提供搜索与成员分页 |
 | POC / Finger / Workflow / Dir / EXP 配置页 | 可视化 CRUD 可用，已接入在线调试、AI 辅助增强与 EXP Builder |
 | UserManagement | 可用 |
 | ProjectManagement | 项目 viewer / operator / owner 成员分配已接入 |

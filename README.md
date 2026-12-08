@@ -420,6 +420,9 @@ argus/
 | [数据库设计总览](docs/db_schema.md) | 当前 schema、索引策略、项目隔离演进与规则库初始化机制 |
 | [分布式扫描架构](docs/distributed-scan-architecture.md) | 控制面 / 数据面架构、Agent-Pull 调度与 Agent 扫描流水线 |
 | [扫描对抗哨兵](docs/scan-sentinel.md) | Web catch-all/重复站点过滤、动态页面归一化、AI 复核边界与 Agent 封禁替换 |
+| [扫描探测与结果复核](docs/scan-result-review-fixes.md) | HTTP/HTTPS 协议纠正、400 配对过滤、重定向落地页证据及结果复核规则 |
+| [资产血缘](docs/web-asset-lineage.md) | Web 资产溯源、原始输入匹配与链路完整性提示 |
+| [关联资产追加扫描](docs/crawl-asset-followup.md) | 主机去重、候选回流、授权继承与追加任务 |
 | [CLI 参数说明](CLI.md) | Standalone CLI 扫描参数、默认值和常用例子 |
 | [技术白皮书](docs/argus-technical-whitepaper.md) | 对外技术定位、核心闭环、典型场景与演进路线 |
 
