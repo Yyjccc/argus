@@ -4,6 +4,7 @@ import { ProCard } from '@ant-design/pro-components';
 import {
     ArrowLeftOutlined,
     BugOutlined,
+    InfoCircleOutlined,
     DownloadOutlined,
     FileTextOutlined,
     GlobalOutlined,
@@ -29,6 +30,7 @@ import {
 import { AssetLineageDrawer, VulnDetailDrawer } from './taskResults/TaskResultsDrawers';
 import { buildAssetColumnsForKind, buildFingerprintColumns, buildVulnColumns } from './taskResults/taskResultsColumns';
 import { VULN_SORT_FIELD_MAP, type VulnFilterField } from './taskResults/taskResultsHelpers';
+import { FingerprintTargetList } from './taskResults/FingerprintTargetList';
 import { useTaskResultsController } from './taskResults/useTaskResultsController';
 
 const { Title, Text } = Typography;
@@ -44,6 +46,7 @@ const TaskResults: React.FC = () => {
         fingerprints,
         vulnSort,
         vulnPagination,
+        infoPagination,
         assetPagination,
         fingerprintPagination,
         contentFindingsTotal,
@@ -58,6 +61,8 @@ const TaskResults: React.FC = () => {
         drawerOpen,
         lineageDrawerOpen,
         lineageNodes,
+        lineageComplete,
+        lineageMessage,
         lineageLoading,
         lineageTitle,
         isAdmin,
@@ -77,7 +82,6 @@ const TaskResults: React.FC = () => {
         assetFacets,
         ipToDomains,
         domainToIPs,
-        setActiveTab,
         setSelectedVuln,
         setDrawerOpen,
         setLineageDrawerOpen,
@@ -93,6 +97,9 @@ const TaskResults: React.FC = () => {
         fetchCurrentPages,
         revealCredential,
         handleExport,
+        handleExportWorkbook,
+        changeResultTab,
+        fingerprintDetails,
         handleViewAssets,
         handleViewVulns,
         submitAssetSearch,
@@ -170,7 +177,7 @@ const TaskResults: React.FC = () => {
         onRevealCredential: (findingId) => void revealCredential(findingId),
     });
 
-    const fpColumns = buildFingerprintColumns(handleViewAssets, handleViewVulns);
+    const fpColumns = buildFingerprintColumns(fingerprintDetails.expandedFingerprintProducts, fingerprintDetails.toggleFingerprintGroup);
 
     const hasAssetFilters =
         Boolean(assetSearch)
@@ -215,6 +222,107 @@ const TaskResults: React.FC = () => {
         return acc;
     }, {} as Record<string, number>);
 
+    const currentVulnPage = activeTab === 'info' ? infoPagination : vulnPagination;
+    const vulnPanel = (
+        <>
+            {vulnSearch && (
+                <Alert
+                    type="info"
+                    showIcon
+                    style={{ marginBottom: 12 }}
+                    message={(
+                        <Space size={8}>
+                            <span>已按关键词 <Text code>{vulnSearch}</Text> 过滤</span>
+                            <Button type="link" size="small" style={{ padding: 0 }} onClick={clearVulnFilter}>清除过滤</Button>
+                        </Space>
+                    )}
+                />
+            )}
+            <div className="result-filter-bar">
+                <Select
+                    aria-label="漏洞筛选字段"
+                    value={vulnFilterField}
+                    style={{ width: 145, flexShrink: 0 }}
+                    onChange={handleVulnFieldChange}
+                    options={[
+                        { label: '漏洞名称', value: 'plugin' },
+                        { label: '危害等级', value: 'severity' },
+                        { label: '处理状态', value: 'status' },
+                        { label: 'AI 研判', value: 'aiStatus' },
+                        { label: '主机', value: 'host' },
+                        { label: '端口', value: 'port' },
+                        { label: '关键词', value: 'search' },
+                    ]}
+                />
+                {vulnFilterField === 'search' ? (
+                    <Input.Search
+                        allowClear
+                        placeholder="输入目标 / CVE / 描述，回车过滤"
+                        value={vulnSearch}
+                        onChange={(event) => setVulnSearch(event.target.value)}
+                        onSearch={submitVulnSearch}
+                        style={{ flex: 1, minWidth: 240 }}
+                    />
+                ) : (
+                    <Select
+                        mode="tags"
+                        allowClear
+                        showSearch
+                        placeholder="选择或输入筛选值，可用 !值 排除"
+                        aria-label="漏洞筛选值"
+                        style={{ flex: 1, minWidth: 240 }}
+                        maxTagCount="responsive"
+                        value={vulnValueByField[vulnFilterField]}
+                        onChange={handleVulnValuesSelect}
+                        options={vulnFacetByField[vulnFilterField].map(({ value, count }) => ({
+                            label: `${value}${count ? ` (${count})` : ''}`,
+                            value,
+                        }))}
+                    />
+                )}
+                {(vulnValueByField[vulnFilterField].some((value) => value.length > 0) || (vulnFilterField === 'search' && vulnSearch.length > 0)) && (
+                    <Button type="link" onClick={resetAllVulnFilters}>清除条件</Button>
+                )}
+            </div>
+            <ResultTable
+                bordered
+                columns={vulnColumns}
+                dataSource={vulns}
+                rowKey="ID"
+                loading={activeTab === 'info' ? tabLoading.info : tabLoading.vulns}
+                pagination={{
+                    current: currentVulnPage.current,
+                    pageSize: currentVulnPage.pageSize,
+                    total: currentVulnPage.total,
+                    showSizeChanger: true,
+                    pageSizeOptions: ['10', '20', '50', '100', '200'],
+                    showTotal: (t) => `共 ${t} 条`,
+                }}
+                onChange={(pagination, _filters, sorter) => {
+                    const sort = Array.isArray(sorter) ? sorter[0] : sorter;
+                    const sortField = sort?.field ? VULN_SORT_FIELD_MAP[String(sort.field)] : undefined;
+                    const sortOrder: 'asc' | 'desc' | undefined =
+                        sort?.order === 'ascend' ? 'asc' : sort?.order === 'descend' ? 'desc' : undefined;
+                    handleVulnSortAndPageChange(
+                        pagination.current || 1,
+                        pagination.pageSize || DEFAULT_RESULT_PAGE_SIZE,
+                        sortField,
+                        sortOrder,
+                    );
+                }}
+                size="middle"
+                onRow={(record) => ({
+                    onClick: () => {
+                        setSelectedVuln(record);
+                        setDrawerOpen(true);
+                    },
+                    style: { cursor: 'pointer' },
+                })}
+                rowClassName={(_, index) => (index % 2 === 1 ? 'table-row-light' : 'table-row-dark')}
+            />
+        </>
+    );
+
     return (
         <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
@@ -239,6 +347,7 @@ const TaskResults: React.FC = () => {
                     <Tag color="cyan"><ScanOutlined /> 指纹 {fingerprintPagination.total}</Tag>
                     <Button icon={<ReloadOutlined />} onClick={() => void fetchCurrentPages()} loading={loading}>刷新</Button>
                     <Button icon={<DownloadOutlined />} onClick={() => void handleExport()}>导出 CSV</Button>
+                    <Button icon={<DownloadOutlined />} onClick={() => void handleExportWorkbook()}>导出 Excel</Button>
                 </Space>
             </div>
 
@@ -247,115 +356,22 @@ const TaskResults: React.FC = () => {
                     <div style={{ display: 'flex', justifyContent: 'center', padding: '60px 0' }}>
                         <Spin size="large" />
                     </div>
-                ) : vulnPagination.total === 0 && assetTotal === 0 && fingerprintPagination.total === 0 && contentFindingsTotal === 0 ? (
+                ) : vulnPagination.total === 0 && infoPagination.total === 0 && assetTotal === 0 && fingerprintPagination.total === 0 && contentFindingsTotal === 0 ? (
                     <Empty description="暂无扫描结果" style={{ padding: '60px 0' }} />
                 ) : (
                     <Tabs
                         activeKey={activeTab}
-                        onChange={(key) => setActiveTab(key as ResultTabKey)}
+                        onChange={(key) => changeResultTab(key as ResultTabKey)}
                         items={[
                             {
                                 key: 'vulns',
                                 label: <span><BugOutlined /> 漏洞 ({vulnPagination.total})</span>,
-                                children: (
-                                    <>
-                                        {vulnSearch && (
-                                            <Alert
-                                                type="info"
-                                                showIcon
-                                                style={{ marginBottom: 12 }}
-                                                message={(
-                                                    <Space size={8}>
-                                                        <span>已按关键词 <Text code>{vulnSearch}</Text> 过滤</span>
-                                                        <Button type="link" size="small" style={{ padding: 0 }} onClick={clearVulnFilter}>清除过滤</Button>
-                                                    </Space>
-                                                )}
-                                            />
-                                        )}
-                                        <div className="result-filter-bar">
-                                            <Select
-                                                aria-label="漏洞筛选字段"
-                                                value={vulnFilterField}
-                                                style={{ width: 145, flexShrink: 0 }}
-                                                onChange={handleVulnFieldChange}
-                                                options={[
-                                                    { label: '漏洞名称', value: 'plugin' },
-                                                    { label: '危害等级', value: 'severity' },
-                                                    { label: '处理状态', value: 'status' },
-                                                    { label: 'AI 研判', value: 'aiStatus' },
-                                                    { label: '主机', value: 'host' },
-                                                    { label: '端口', value: 'port' },
-                                                    { label: '关键词', value: 'search' },
-                                                ]}
-                                            />
-                                            {vulnFilterField === 'search' ? (
-                                                <Input.Search
-                                                    allowClear
-                                                    placeholder="输入目标 / CVE / 描述，回车过滤"
-                                                    value={vulnSearch}
-                                                    onChange={(event) => setVulnSearch(event.target.value)}
-                                                    onSearch={submitVulnSearch}
-                                                    style={{ flex: 1, minWidth: 240 }}
-                                                />
-                                            ) : (
-                                                <Select
-                                                    mode="tags"
-                                                    allowClear
-                                                    showSearch
-                                                    placeholder="选择或输入筛选值，可用 !值 排除"
-                                                    aria-label="漏洞筛选值"
-                                                    style={{ flex: 1, minWidth: 240 }}
-                                                    maxTagCount="responsive"
-                                                    value={vulnValueByField[vulnFilterField]}
-                                                    onChange={handleVulnValuesSelect}
-                                                    options={vulnFacetByField[vulnFilterField].map(({ value, count }) => ({
-                                                        label: `${value}${count ? ` (${count})` : ''}`,
-                                                        value,
-                                                    }))}
-                                                />
-                                            )}
-                                            {(vulnValueByField[vulnFilterField].some((value) => value.length > 0) || (vulnFilterField === 'search' && vulnSearch.length > 0)) && (
-                                                <Button type="link" onClick={resetAllVulnFilters}>清除条件</Button>
-                                            )}
-                                        </div>
-                                        <ResultTable
-                                            bordered
-                                            columns={vulnColumns}
-                                            dataSource={vulns}
-                                            rowKey="ID"
-                                            loading={tabLoading.vulns}
-                                            pagination={{
-                                                current: vulnPagination.current,
-                                                pageSize: vulnPagination.pageSize,
-                                                total: vulnPagination.total,
-                                                showSizeChanger: true,
-                                                pageSizeOptions: ['10', '20', '50', '100', '200'],
-                                                showTotal: (t) => `共 ${t} 条`,
-                                            }}
-                                            onChange={(pagination, _filters, sorter) => {
-                                                const sort = Array.isArray(sorter) ? sorter[0] : sorter;
-                                                const sortField = sort?.field ? VULN_SORT_FIELD_MAP[String(sort.field)] : undefined;
-                                                const sortOrder: 'asc' | 'desc' | undefined =
-                                                    sort?.order === 'ascend' ? 'asc' : sort?.order === 'descend' ? 'desc' : undefined;
-                                                handleVulnSortAndPageChange(
-                                                    pagination.current || 1,
-                                                    pagination.pageSize || DEFAULT_RESULT_PAGE_SIZE,
-                                                    sortField,
-                                                    sortOrder,
-                                                );
-                                            }}
-                                            size="middle"
-                                            onRow={(record) => ({
-                                                onClick: () => {
-                                                    setSelectedVuln(record);
-                                                    setDrawerOpen(true);
-                                                },
-                                                style: { cursor: 'pointer' },
-                                            })}
-                                            rowClassName={(_, index) => (index % 2 === 1 ? 'table-row-light' : 'table-row-dark')}
-                                        />
-                                    </>
-                                ),
+                                children: activeTab === 'vulns' ? vulnPanel : null,
+                            },
+                            {
+                                key: 'info',
+                                label: <span><InfoCircleOutlined /> 信息 ({infoPagination.total})</span>,
+                                children: activeTab === 'info' ? vulnPanel : null,
                             },
                             {
                                 key: 'assets',
@@ -488,6 +504,13 @@ const TaskResults: React.FC = () => {
                                             columns={fpColumns}
                                             dataSource={fingerprints}
                                             rowKey="ProductName"
+                                            expandable={{
+                                                expandedRowKeys: fingerprintDetails.expandedFingerprintProducts,
+                                                onExpand: (expanded, group) => fingerprintDetails.toggleFingerprintGroup(group.ProductName, expanded),
+                                                expandedRowRender: (group) => (
+                                                    <FingerprintTargetList productName={group.ProductName} details={fingerprintDetails} handleViewAssets={handleViewAssets} handleViewVulns={handleViewVulns} />
+                                                ),
+                                            }}
                                             loading={tabLoading.fingerprints}
                                             pagination={{
                                                 current: fingerprintPagination.current,
@@ -518,7 +541,7 @@ const TaskResults: React.FC = () => {
                 open={drawerOpen}
                 vuln={selectedVuln}
                 onClose={() => setDrawerOpen(false)}
-                onTriageChanged={() => void fetchVulnsPage(vulnPagination.current, vulnPagination.pageSize)}
+                onTriageChanged={() => void fetchVulnsPage(currentVulnPage.current, currentVulnPage.pageSize)}
             />
 
             <AssetLineageDrawer
@@ -526,6 +549,8 @@ const TaskResults: React.FC = () => {
                 loading={lineageLoading}
                 title={lineageTitle}
                 nodes={lineageNodes}
+                complete={lineageComplete}
+                message={lineageMessage}
                 onClose={() => setLineageDrawerOpen(false)}
             />
         </div>

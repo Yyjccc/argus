@@ -17,6 +17,8 @@ const sentinelClassificationColor = (value?: string) => {
         case 'banned': return 'red';
         case 'rate_limited': return 'orange';
         case 'waf_challenge': return 'volcano';
+        case 'shared_frontend': return 'magenta';
+        case 'duplicate_web': return 'cyan';
         case 'target_down': return 'geekblue';
         case 'scanner_bug': return 'purple';
         case 'false_positive': return 'default';
@@ -29,6 +31,8 @@ const sentinelClassificationLabel = (value?: string) => {
         case 'banned': return '已封禁';
         case 'rate_limited': return '被限速';
         case 'waf_challenge': return 'WAF 拦截';
+        case 'shared_frontend': return '默认前端 / 云反代';
+        case 'duplicate_web': return '重复 Web 观察项';
         case 'target_down': return '目标宕机';
         case 'scanner_bug': return '扫描器故障';
         case 'false_positive': return '规则误报';
@@ -42,6 +46,7 @@ const sentinelActionLabel = (value?: string) => {
         case 'backoff': return '退避冷却';
         case 'rescan_other_node': return '换节点重扫';
         case 'flag_findings': return '标记 finding 污点';
+        case 'quarantine_assets': return '隔离 Web 观察项';
         case 'halt': return '建议暂停';
         case 'none': return '无需处理';
         default: return value || '-';
@@ -154,10 +159,10 @@ export const AISentinelTab: React.FC<AISentinelTabProps> = ({
                     style={{ width: 130 }}
                     onChange={onFilterChange}
                     options={[
+                        { value: '', label: '全部状态' },
                         { value: 'open', label: '待处理' },
                         { value: 'executed', label: '已执行' },
                         { value: 'dismissed', label: '已忽略' },
-                        { value: '', label: '全部' },
                     ]}
                 />
             </Space>

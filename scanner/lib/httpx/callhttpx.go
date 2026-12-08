@@ -129,29 +129,26 @@ func (s *ProbeSession) callHTTPx(urls []string, callBack func(resp runner.Result
 	gologger.AuditLogger("响应探测目标: %s", strings.Join(nextUrls, ","))
 
 	times := 0
-	for len(nextUrls) > 0 && times < 3 {
+	for len(nextUrls) > 0 && times <= maxProbeFollowUps {
 		nextUrls = filterActiveTargets(s, nextUrls)
 		if len(nextUrls) == 0 {
 			break
 		}
 		gologger.AuditTimeLogger("[HTTPProbe] pass=%d targets=%d threads=%d timeout=%ds", times+1, len(nextUrls), threads, timeout)
-		maxRedirects := 3
-		if followHostRedirects {
-			maxRedirects = 8
-		}
 
 		t0 := time.Now()
 		options := runner.Options{
 			Methods:                   "GET",
 			InputTargetHost:           nextUrls,
 			Favicon:                   true,
-			Hashes:                    "md5",
+			Hashes:                    "md5,sha256,simhash",
 			OutputServerHeader:        true,
 			TLSProbe:                  false,
 			TLSGrab:                   true,
 			MaxResponseBodySizeToRead: sanitizeMaxBody(maxBodyBytes),
-			FollowHostRedirects:       followHostRedirects,
-			MaxRedirects:              maxRedirects,
+			FollowHostRedirects:       false,
+			MaxRedirects:              maxProbeFollowUps,
+			Probe:                     true,
 			ExtractTitle:              true,
 			Timeout:                   timeout,
 			Retries:                   1,
@@ -182,7 +179,17 @@ func (s *ProbeSession) callHTTPx(urls []string, callBack func(resp runner.Result
 		}
 		options.InputTargetHost = nextUrls
 		gologger.AuditTimeLogger("[HTTPProbe] runner创建耗时: %v", time.Since(t0))
-		httpxRunner.CallBack = s.wrapCallback(callBack)
+		// Follow each hop explicitly to retain 30x evidence and the original
+		// target budget. Transport errors are retry evidence, not Web assets.
+		var discovered []runner.NextCheckTarget
+		httpxRunner.CallBack = s.wrapCallback(func(resp runner.Result) {
+			if next := responseFollowUp(resp); next != "" {
+				discovered = append(discovered, runner.NextCheckTarget{URL: next, SourceInput: s.sourceFor(resp)})
+			}
+			if resp.Err == nil && callBack != nil {
+				callBack(resp)
+			}
+		})
 
 		gologger.AuditTimeLogger("[HTTPProbe] 开始RunEnumeration")
 		// Request cancellation is supplied through TargetContext. Run synchronously
@@ -190,7 +197,7 @@ func (s *ProbeSession) callHTTPx(urls []string, callBack func(resp runner.Result
 		httpxRunner.RunEnumeration()
 		gologger.AuditTimeLogger("[HTTPProbe] RunEnumeration完成, 耗时: %v", time.Since(t0))
 		httpxRunner.Close()
-		nextUrls = s.registerNextCheckTargets(httpxRunner.NextCheckTargets)
+		nextUrls = s.registerNextCheckTargets(append(discovered, httpxRunner.NextCheckTargets...))
 		times += 1
 
 	}
@@ -228,7 +235,7 @@ func DirBrute(urls []string, callBack func(resp runner.Result), proxy string, th
 		Methods:                   "GET",
 		InputTargetHost:           urls,
 		Favicon:                   true,
-		Hashes:                    "md5",
+		Hashes:                    "md5,sha256,simhash",
 		OutputServerHeader:        true,
 		TLSProbe:                  false, // 同主探测一样关闭 TLS 资产发现
 		TLSGrab:                   true,  // 保留 TLS 证书抓取

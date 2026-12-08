@@ -160,6 +160,19 @@ const ContentFindingsPanel: React.FC<ContentFindingsPanelProps> = ({ taskId, act
         fetchSensitive(1, DEFAULT_RESULT_PAGE_SIZE);
     }, [active, taskId, fetchCrawl, fetchSensitive]);
 
+    const scanReasonLabels: Record<string, string> = {
+        source_root_inactive: '来源任务已结束或取消，不自动重启',
+        source_root_unavailable: '来源任务不可用',
+        source_lineage_missing_or_cyclic: '发现来源缺失或存在自循环，未扫描',
+        source_root_paused: '等待来源任务恢复',
+        source_attempt_unavailable: '来源批次不可用',
+        outside_existing_scope: '超出现有授权范围，未扫描',
+        followup_limit_reached: '已达该任务补扫上限',
+        invalid_candidate_url: '候选地址无效',
+        invalid_source_config: '来源扫描配置无效',
+        project_inactive: '项目未启用',
+        project_unavailable: '项目不存在或不属于该租户',
+    };
     const crawlColumns: ColumnsType<API.CrawlSiteCandidate> = [
         {
             title: 'URL',
@@ -221,6 +234,20 @@ const ContentFindingsPanel: React.FC<ContentFindingsPanelProps> = ({ taskId, act
             key: 'AssetPromoted',
             width: 100,
             render: (value: boolean) => value ? <Tag color="green">已入库</Tag> : <Tag>未入库</Tag>,
+        },
+        {
+            title: '后续扫描',
+            key: 'ScanStatus',
+            width: 190,
+            render: (_, record) => (
+                <Space direction="vertical" size={0}>
+                    <Tag color={record.ScanStatus === 'queued' ? 'blue' : record.ScanStatus === 'blocked' ? 'orange' : 'default'}>
+                        {record.ScanStatus === 'queued' ? '已追加扫描' : record.ScanStatus === 'held' ? '暂停待扫描' : record.ScanStatus === 'blocked' ? '未入队' : '待处理'}
+                    </Tag>
+                    {record.ScanReason && <Text type="secondary" style={{ fontSize: 12 }}>{scanReasonLabels[record.ScanReason] || record.ScanReason}</Text>}
+                    {record.ScanTaskID && <Text copyable style={{ fontSize: 11 }}>{record.ScanTaskID}</Text>}
+                </Space>
+            ),
         },
     ];
 

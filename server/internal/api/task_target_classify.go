@@ -214,10 +214,9 @@ func isURL(str string) bool {
 // ============================================================================
 // 批次聚合工具函数
 //
-// 激进档默认批大小：
-//   - URL/Domain 类：32
-//   - IP/CIDR/IPRange/IP:Port 类：64
-//   - OSINT 查询：32
+// 默认批大小见 batchSizeForTargetType。域名枚举批次刻意偏小，
+// 避免几十个根域被打进同一个 SubTask，导致其余 Agent 空转，
+// 也让已完成枚举的批次可以先进入后续阶段。
 // ============================================================================
 
 // targetBatchGroup 表示同一类型目标的一个批次
@@ -234,7 +233,9 @@ func batchSizeForTargetType(targetType string) int {
 	case "url":
 		return 50 // http_probe + dir_brute + gopoc 爆破
 	case "domain":
-		return 50 // 子域枚举 + CDN + web，最重
+		// 子域枚举最重：默认 8 个根域一批，38 个域名会切成 5 个子任务。
+		// 之前 50 会把整批打进一个 SubTask，多开 Agent 也分不到活。
+		return 8
 	case "domain_port":
 		return 200 // 指定 host:port，无子域枚举
 	case "ip":
@@ -349,38 +350,48 @@ func dispatchFreeSlots(rules db.AgentSelectorRules) int {
 	return free
 }
 
-// groupAndBatchTargetsForDispatch wraps the pure groupAndBatchTargets with
-// controller-push fan-out: when the effective strategy is controller_push and
-// free agent slots exist, each type's targets are re-chunked to roughly
-// ceil(n/freeSlots) so the push fans out across alive agents. The legacy
-// agent-claim path (or no free slots) returns the pure grouping unchanged.
-// Coverage reuse keys on per-target WorkKey at claim time, so re-chunking
-// never changes scan content identity.
-func groupAndBatchTargetsForDispatch(targets []string, targetMode taskTargetMode, strategy scanpolicy.DispatchStrategy, freeSlots int) []targetBatchGroup {
+// groupAndBatchTargetsForDispatch wraps the pure grouping with capacity-aware
+// fan-out. floor(n/freeSlots) is deliberate: ceil can leave almost half the
+// slots idle (20 targets/15 slots -> 10 batches), while floor permits
+// single-target batches and lets downstream stages overlap across agents.
+// The strategy is accepted for call-site compatibility; both push and pull
+// consume the same work supply.
+func groupAndBatchTargetsForDispatch(targets []string, targetMode taskTargetMode, _ scanpolicy.DispatchStrategy, freeSlots int) []targetBatchGroup {
 	base := groupAndBatchTargets(targets, targetMode)
-	if strategy != scanpolicy.DispatchStrategyControllerPush || freeSlots <= 0 {
+	if freeSlots <= 0 {
 		return base
 	}
 	countByType := make(map[string]int)
+	targetsByType := make(map[string][]string)
 	for _, t := range targets {
 		typ := detectDirectTargetType(t)
 		if typ == "" {
 			typ = "unknown"
 		}
 		countByType[typ]++
+		targetsByType[typ] = append(targetsByType[typ], t)
 	}
 	out := make([]targetBatchGroup, 0, len(base))
+	seenTypes := make(map[string]bool, len(base))
 	for _, g := range base {
+		if seenTypes[g.TargetType] {
+			continue
+		}
+		seenTypes[g.TargetType] = true
 		size := batchSizeForTargetType(g.TargetType)
 		if n := countByType[g.TargetType]; n > 0 {
-			if chunk := (n + freeSlots - 1) / freeSlots; chunk < size {
+			chunk := n / freeSlots
+			if chunk < 1 {
+				chunk = 1
+			}
+			if chunk < size {
 				size = chunk
 			}
 		}
 		if size < 1 {
 			size = 1
 		}
-		for _, chunk := range chunkSlice(g.Targets, size) {
+		for _, chunk := range chunkSlice(targetsByType[g.TargetType], size) {
 			out = append(out, targetBatchGroup{
 				TargetType:   g.TargetType,
 				SelectorJSON: g.SelectorJSON,

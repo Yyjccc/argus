@@ -73,7 +73,7 @@ const AIConfig: React.FC = () => {
     const [sentinelTotal, setSentinelTotal] = useState(0);
     const [sentinelPage, setSentinelPage] = useState(1);
     const [sentinelLoading, setSentinelLoading] = useState(false);
-    const [sentinelStatusFilter, setSentinelStatusFilter] = useState<string>('open');
+    const [sentinelStatusFilter, setSentinelStatusFilter] = useState<string>('');
     const [sentinelActing, setSentinelActing] = useState<number | null>(null);
 
     const { message } = App.useApp();

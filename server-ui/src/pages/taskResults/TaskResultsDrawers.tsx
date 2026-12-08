@@ -1,3 +1,4 @@
+import { Alert } from 'antd';
 import React from 'react';
 import { Descriptions, Divider, Drawer, Empty, Space, Spin, Steps, Tag, Typography } from 'antd';
 import type { HookAPI as ModalHookAPI } from 'antd/es/modal/useModal';
@@ -250,6 +251,8 @@ export interface AssetLineageDrawerProps {
     loading: boolean;
     title: string;
     nodes: API.AssetLineageNode[];
+    complete: boolean;
+    message: string;
     onClose: () => void;
 }
 
@@ -258,6 +261,8 @@ export const AssetLineageDrawer: React.FC<AssetLineageDrawerProps> = ({
     loading,
     title,
     nodes,
+    complete,
+    message,
     onClose,
 }) => (
     <Drawer
@@ -274,6 +279,11 @@ export const AssetLineageDrawer: React.FC<AssetLineageDrawerProps> = ({
         destroyOnClose
     >
         <Spin spinning={loading}>
+            {!complete && (
+                <Alert type="warning" showIcon message="链路不完整"
+                    description={message || '起点未匹配 RootTask 原始输入；以下仅为已发现的下游节点。'}
+                    style={{ marginBottom: 16 }} />
+            )}
             {nodes.length === 0 && !loading ? (
                 <Empty description="暂无链路数据（仅新扫描产生的资产含溯源信息）" />
             ) : (

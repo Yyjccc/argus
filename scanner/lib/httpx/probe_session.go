@@ -63,6 +63,8 @@ type probeSlot struct {
 	cancel             context.CancelFunc
 	started            bool
 	pendingCompletions int
+	followUps          int
+	protocolCorrected  bool
 }
 
 // NewProbeSession creates an HTTP probe session. A nil parent behaves like a
@@ -328,7 +330,7 @@ func safeLocation(source, location string) string {
 		return ""
 	}
 	destination := base.ResolveReference(ref)
-	if destination.Scheme == "" || destination.Host == "" || !strings.EqualFold(base.Hostname(), destination.Hostname()) {
+	if (destination.Scheme != "http" && destination.Scheme != "https") || destination.User != nil || destination.Host == "" || !strings.EqualFold(base.Hostname(), destination.Hostname()) {
 		return ""
 	}
 	sameEndpoint := strings.EqualFold(base.Scheme, destination.Scheme) && effectivePort(base) == effectivePort(destination)
@@ -382,6 +384,9 @@ func (s *ProbeSession) registerNextCheckTargets(targets []runner.NextCheckTarget
 		if target.URL == "" || target.SourceInput == "" {
 			continue
 		}
+		if !s.allowFollowUp(target.URL, target.SourceInput) {
+			continue
+		}
 		s.alias(target.URL, target.SourceInput)
 		if s.isActive(target.URL) {
 			urls = append(urls, target.URL)
@@ -390,4 +395,94 @@ func (s *ProbeSession) registerNextCheckTargets(targets []runner.NextCheckTarget
 		}
 	}
 	return RemoveDuplicateElement(urls)
+}
+
+// maxProbeFollowUps bounds redirects, script jumps and protocol correction
+// together. Every follow-up consumes the original input's deadline.
+const maxProbeFollowUps = 8
+
+func (s *ProbeSession) allowFollowUp(raw, source string) bool {
+	base, err := url.Parse(source)
+	if err != nil || base.Host == "" {
+		return false
+	}
+	next, err := url.Parse(raw)
+	if err != nil || next.Host == "" || next.User != nil || (next.Scheme != "http" && next.Scheme != "https") || !strings.EqualFold(base.Hostname(), next.Hostname()) {
+		return false
+	}
+	correction := !strings.EqualFold(base.Scheme, next.Scheme) && effectivePort(base) == effectivePort(next)
+	if safeLocation(source, raw) == "" && !correction {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	slot := s.slots[canonicalProbeURL(source)]
+	if slot == nil || slot.followUps >= maxProbeFollowUps || (correction && slot.protocolCorrected) {
+		return false
+	}
+	slot.followUps++
+	if correction {
+		slot.protocolCorrected = true
+	}
+	return true
+}
+
+// A bare 400/403 never proves a protocol mismatch. Preserve the hostname
+// (Host/SNI) and actual destination port when correcting explicit evidence.
+func responseFollowUp(resp runner.Result) string {
+	source := resp.URL
+	if source == "" {
+		source = resp.Input
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 && resp.Location != "" {
+		return safeResponseRedirect(source, resp.Location)
+	}
+	u, err := url.Parse(source)
+	if err != nil || u.Host == "" || u.User != nil {
+		return ""
+	}
+	mismatch := false
+	if resp.Err != nil && u.Scheme == "https" {
+		text := strings.ToLower(resp.Err.Error())
+		mismatch = strings.Contains(text, "server gave http response to https client") || strings.Contains(text, "first record does not look like a tls handshake") || strings.Contains(text, "tls: oversized record received")
+	} else if resp.StatusCode == 400 && u.Scheme == "http" {
+		text := strings.ToLower(resp.Body)
+		mismatch = strings.Contains(text, "plain http request was sent to https port") || strings.Contains(text, "client sent an http request to an https server") || strings.Contains(text, "speaking plain http to an ssl-enabled server port")
+	}
+	if !mismatch {
+		return ""
+	}
+	port := effectivePort(u)
+	if u.Scheme == "https" {
+		u.Scheme = "http"
+	} else if u.Scheme == "http" {
+		u.Scheme = "https"
+	} else {
+		return ""
+	}
+	u.Host = net.JoinHostPort(u.Hostname(), port)
+	u.Fragment = ""
+	return u.String()
+}
+
+// An explicit same-port HTTP-to-HTTPS redirect is protocol evidence, not a
+// grant to scan another host/port. Preserve the old default upgrade policy.
+func safeResponseRedirect(source, location string) string {
+	if next := safeLocation(source, location); next != "" {
+		return next
+	}
+	base, err := url.Parse(source)
+	if err != nil {
+		return ""
+	}
+	ref, err := url.Parse(location)
+	if err != nil {
+		return ""
+	}
+	next := base.ResolveReference(ref)
+	if next.User == nil && base.Scheme == "http" && next.Scheme == "https" && strings.EqualFold(base.Hostname(), next.Hostname()) && base.Hostname() != "" && effectivePort(base) == effectivePort(next) {
+		next.Fragment = ""
+		return next.String()
+	}
+	return ""
 }

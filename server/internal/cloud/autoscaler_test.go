@@ -78,6 +78,51 @@ func TestCalculateScaleUpDecisionRespectsThresholdWhenAgentsExist(t *testing.T) 
 	}
 }
 
+func TestScaleUpUsesAttemptShortageAndAgentCapacity(t *testing.T) {
+	policy := db.CloudScalingPolicy{MaxInstances: 15, ScaleUpThreshold: 50, AgentWorkers: 4}
+	// Twenty independent batches cannot drain with zero free slots. Target-depth
+	// is below the legacy threshold, but saturation must still trigger scale-up.
+	demand := scaleDemand{PendingAttempts: 20, PendingTargets: 20, FreeSlots: 0}
+	needed, reason := calculateScaleUpDecisionForDemand(&policy, demand, 2, 0, 2)
+	if needed != 5 || reason != scaleUpReasonCapacityShortage {
+		t.Fatalf("decision=(%d,%s), want (5,%s)", needed, reason, scaleUpReasonCapacityShortage)
+	}
+	// The same work with enough existing slots must not create cloud cost.
+	demand.FreeSlots = 20
+	needed, reason = calculateScaleUpDecisionForDemand(&policy, demand, 2, 0, 2)
+	if needed != 0 || reason != scaleUpReasonNone {
+		t.Fatalf("sufficient capacity should not scale: (%d,%s)", needed, reason)
+	}
+}
+
+func TestScaleUpHonorsThresholdWhileFreeSlotsRemain(t *testing.T) {
+	policy := db.CloudScalingPolicy{MaxInstances: 15, ScaleUpThreshold: 50, AgentWorkers: 4}
+	demand := scaleDemand{PendingAttempts: 20, PendingTargets: 20, FreeSlots: 4}
+	needed, _ := calculateScaleUpDecisionForDemand(&policy, demand, 2, 0, 2)
+	if needed != 0 {
+		t.Fatalf("below-threshold demand with free slots should wait, got %d", needed)
+	}
+	policy.ScaleUpThreshold = 0
+	needed, reason := calculateScaleUpDecisionForDemand(&policy, demand, 2, 0, 2)
+	if needed != 4 || reason != scaleUpReasonCapacityShortage {
+		t.Fatalf("threshold-zero decision=(%d,%s), want 4 capacity instances", needed, reason)
+	}
+}
+
+func TestScaleUpUsesConfiguredWorkersAndInstanceCap(t *testing.T) {
+	policy := db.CloudScalingPolicy{MaxInstances: 15, ScaleUpThreshold: 0, AgentWorkers: 2}
+	demand := scaleDemand{PendingAttempts: 20, PendingTargets: 100, FreeSlots: 0}
+	needed, _ := calculateScaleUpDecisionForDemand(&policy, demand, 2, 0, 2)
+	if needed != 10 {
+		t.Fatalf("two workers/instance should request 10 instances, got %d", needed)
+	}
+	policy.AgentWorkers = 8
+	needed, _ = calculateScaleUpDecisionForDemand(&policy, demand, 13, 0, 2)
+	if needed != 2 {
+		t.Fatalf("max=15 active=13 must cap at 2, got %d", needed)
+	}
+}
+
 func TestCapAutomaticScaleUpCountLimitsLargeCycle(t *testing.T) {
 	if got := capAutomaticScaleUpCount(60); got != 10 {
 		t.Fatalf("capAutomaticScaleUpCount(60) = %d, want 10", got)

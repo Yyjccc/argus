@@ -88,6 +88,9 @@ export const CloudPolicyPanel = ({
                         </Form.Item>
                     </Col>
                 </Row>
+                <Form.Item name="agent_workers" label="单实例 Agent Worker 数" extra="0=按 CPU 自动（扩容保守按 4 槽估算）；1-16=显式容量，Cloud-Init 同步传递 --workers">
+                    <InputNumber min={0} max={16} style={{ width: '100%' }} />
+                </Form.Item>
                 <Row gutter={16}>
                     <Col span={8}>
                         <Form.Item name="scale_up_threshold" label="扩容阈值" extra="队列任务数 > 此值则扩容；填 0 表示有任务就扩容">

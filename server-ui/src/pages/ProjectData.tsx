@@ -5,6 +5,7 @@ import { ArrowLeftOutlined, DownloadOutlined, ImportOutlined, ReloadOutlined } f
 import type { ColumnsType } from 'antd/es/table';
 import {
     exportProjectData,
+    exportScanWorkbook,
     getAssets,
     getDomains,
     getFingerprints,
@@ -45,6 +46,7 @@ export default function ProjectData() {
     const [refreshKey, setRefreshKey] = useState(0);
     const [importOpen, setImportOpen] = useState(false);
     const [exporting, setExporting] = useState(false);
+    const [exportingWorkbook, setExportingWorkbook] = useState(false);
 
     const role = getCurrentUserRole();
     const canImport = canAccessRole('operator', role);
@@ -114,6 +116,27 @@ export default function ProjectData() {
             message.error(`导出失败：${e instanceof Error ? e.message : e}`);
         } finally {
             setExporting(false);
+        }
+    };
+
+    const handleExportWorkbook = async () => {
+        if (!projectId) return;
+        setExportingWorkbook(true);
+        try {
+            const blob = await exportScanWorkbook(projectId);
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+            a.download = `资产扫描全量结果-含应用名称与指纹-${stamp}.xlsx`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(url);
+        } catch (e) {
+            message.error(`导出 Excel 失败：${e instanceof Error ? e.message : e}`);
+        } finally {
+            setExportingWorkbook(false);
         }
     };
 
@@ -250,7 +273,8 @@ export default function ProjectData() {
             </Space>
             <Space style={{ marginBottom: 12, display: 'flex', justifyContent: 'flex-end' }} wrap>
                 <Button icon={<ReloadOutlined />} onClick={() => setRefreshKey((k) => k + 1)}>刷新</Button>
-                <Button icon={<DownloadOutlined />} loading={exporting} onClick={handleExport}>导出</Button>
+                <Button icon={<DownloadOutlined />} loading={exporting} onClick={handleExport}>导出数据包</Button>
+                <Button icon={<DownloadOutlined />} loading={exportingWorkbook} onClick={handleExportWorkbook}>导出 Excel</Button>
                 {canImport && (
                     <Button type="primary" icon={<ImportOutlined />} onClick={() => setImportOpen(true)}>导入</Button>
                 )}

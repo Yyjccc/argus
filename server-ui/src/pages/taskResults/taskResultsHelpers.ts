@@ -1,4 +1,4 @@
-import { exportAssets, exportFingerprints, exportVulns } from '../../services/api';
+import { exportAssets, exportFingerprints, exportScanWorkbook, exportVulns, getVulns, listCrawlSiteCandidates, listSensitiveFindings } from '../../services/api';
 import { getOptionalActiveProjectId } from '../../utils/session';
 import type { AssetKind, FingerprintSource, ResultTabKey } from '../../utils/taskResultTabs';
 
@@ -129,6 +129,16 @@ export function isJsonString(value: string): boolean {
     return (value.startsWith('{') && value.endsWith('}')) || (value.startsWith('[') && value.endsWith(']'));
 }
 
+export function joinFilterValues(values: string[]): string {
+    return values.map((value) => /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value).join(',');
+}
+
+export async function downloadScanWorkbook(taskId?: string) {
+    const blob = await exportScanWorkbook(getOptionalActiveProjectId(), taskId);
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    saveResultBlob(blob, `资产扫描全量结果-含应用名称与指纹-${stamp}.xlsx`);
+}
+
 export async function downloadTaskResultsCSV(options: {
     taskId?: string;
     activeTab: ResultTabKey;
@@ -150,6 +160,10 @@ export async function downloadTaskResultsCSV(options: {
         blob = await exportVulns(projectId, taskId);
         filename = `vulns-${taskId || 'all'}.csv`;
     }
+    saveResultBlob(blob, filename);
+}
+
+function saveResultBlob(blob: Blob, filename: string) {
     const url = window.URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
@@ -158,4 +172,29 @@ export async function downloadTaskResultsCSV(options: {
     anchor.click();
     document.body.removeChild(anchor);
     window.URL.revokeObjectURL(url);
+}
+
+export async function getContentFindingsTotal(taskId?: string): Promise<number> {
+    try {
+        const projectId = getOptionalActiveProjectId();
+        const [crawl, sensitive] = await Promise.all([
+            listCrawlSiteCandidates({ taskId, projectId, page: 1, pageSize: 1 }),
+            listSensitiveFindings({ taskId, projectId, page: 1, pageSize: 1 }),
+        ]);
+        return (crawl?.total || 0) + (sensitive?.total || 0);
+    } catch (error) {
+        console.error('Failed to fetch content analysis totals:', error);
+        return 0;
+    }
+}
+
+export async function getInfoFindingTotal(taskId?: string): Promise<number> {
+    if (!taskId) return 0;
+    try {
+        const res = await getVulns({ taskId, projectId: getOptionalActiveProjectId(), page: 1, pageSize: 1, severity: 'info' });
+        return res.total || 0;
+    } catch (error) {
+        console.error('Failed to fetch info vulnerability total:', error);
+        return 0;
+    }
 }

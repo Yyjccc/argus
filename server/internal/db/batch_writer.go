@@ -32,7 +32,7 @@ func StartBatchWriters() {
 		}
 
 		updates := append(
-			clause.AssignmentColumns([]string{"task_id", "root_task_id", "port", "url", "title", "service", "cert_subject", "cert_expiry", "tags", "cdn", "status", "updated_at"}),
+			clause.AssignmentColumns([]string{"task_id", "root_task_id", "port", "url", "title", "service", "cert_subject", "cert_expiry", "source", "tags", "cdn", "status", "updated_at"}),
 			clause.Assignment{
 				Column: clause.Column{Name: "source"},
 				Value:  gorm.Expr("CASE WHEN EXCLUDED.source <> '' THEN EXCLUDED.source ELSE assets.source END"),

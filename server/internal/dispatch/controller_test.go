@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -32,7 +33,7 @@ func setupDispatchTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := store.AutoMigrate(&db.SubTask{}, &db.Node{}, &db.RootTask{}, &db.TaskBatch{}); err != nil {
+	if err := store.AutoMigrate(&db.SubTask{}, &db.Node{}, &db.RootTask{}, &db.TaskBatch{}, &db.TaskAudit{}); err != nil {
 		t.Fatalf("automigrate: %v", err)
 	}
 	return store
@@ -268,5 +269,131 @@ func TestControllerDoesNotRouteAcrossTenants(t *testing.T) {
 	}
 	if got := reloadSubTask(t, store, "sub-tenant-a").RoutedAgentID; got != "agent-tenant-a" {
 		t.Fatalf("expected tenant-a subtask routed only to agent-tenant-a, got %q", got)
+	}
+}
+
+func TestDynamicRebalanceExpandsReadyWorkToFreeSlots(t *testing.T) {
+	store := setupDispatchTestDB(t)
+	notifier := &fakeNotifier{online: map[string]bool{}}
+	for i := 0; i < 15; i++ {
+		agentID := fmt.Sprintf("agent-%02d", i)
+		seedAliveNode(t, store, agentID, `{"target_type":"domain"}`, 1, 0)
+		notifier.online[agentID] = true
+	}
+	root := db.RootTask{ID: "root-dynamic", TenantID: "default", Status: "Running", TotalChunks: 2, TotalTargets: 20}
+	if err := store.Create(&root).Error; err != nil {
+		t.Fatal(err)
+	}
+	for batchIndex := 0; batchIndex < 2; batchIndex++ {
+		targets := make([]string, 0, 10)
+		for i := 0; i < 10; i++ {
+			targets = append(targets, fmt.Sprintf("target-%d.example.test", batchIndex*10+i))
+		}
+		raw, _ := json.Marshal(targets)
+		batchID := fmt.Sprintf("batch-dynamic-%d", batchIndex)
+		attemptID := batchID + "-attempt-1"
+		batch := db.TaskBatch{ID: batchID, TenantID: "default", RootTaskID: root.ID, Sequence: batchIndex, Kind: "asset_scan", TargetType: "domain", Targets: string(raw), TargetCount: 10, Status: "Dispatching", LatestAttemptID: attemptID, CurrentAttemptNo: 1, AttemptCount: 1}
+		sub := db.SubTask{ID: attemptID, TenantID: "default", RootTaskID: root.ID, BatchID: batchID, ChunkTargets: string(raw), Status: "Dispatching", AgentSelector: `{"target_type":"domain"}`, AgentSelectorRules: "{}", DispatchStrategy: string(scanpolicy.DispatchStrategyControllerPush)}
+		if err := store.Create(&batch).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Create(&sub).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := newControllerForTest(t, store, notifier)
+	if err := c.rebalanceDispatching(context.Background()); err != nil {
+		t.Fatalf("rebalance: %v", err)
+	}
+	var subs []db.SubTask
+	if err := store.Where("root_task_id = ?", root.ID).Find(&subs).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(subs) != 15 {
+		t.Fatalf("ready attempts=%d, want 15", len(subs))
+	}
+	seen := map[string]bool{}
+	for _, sub := range subs {
+		var targets []string
+		if err := json.Unmarshal([]byte(sub.ChunkTargets), &targets); err != nil {
+			t.Fatal(err)
+		}
+		for _, target := range targets {
+			if seen[target] {
+				t.Fatalf("target duplicated after rebalance: %s", target)
+			}
+			seen[target] = true
+		}
+		if sub.AgentID != "" || sub.RoutedAgentID != "" {
+			t.Fatalf("rebalance must only touch unassigned work: %+v", sub)
+		}
+	}
+	if len(seen) != 20 {
+		t.Fatalf("targets after rebalance=%d, want 20", len(seen))
+	}
+	if err := store.First(&root, "id = ?", root.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if root.TotalChunks != 15 || root.TotalTargets != 20 {
+		t.Fatalf("root totals after rebalance=%d/%d", root.TotalChunks, root.TotalTargets)
+	}
+	var audits int64
+	store.Model(&db.TaskAudit{}).Where("action = ?", "dispatch_rebatch").Count(&audits)
+	if audits != 2 {
+		t.Fatalf("dispatch rebatch audits=%d, want 2", audits)
+	}
+	// Idempotent: no spare supply remains, so another pass changes nothing.
+	if err := c.rebalanceDispatching(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var count int64
+	store.Model(&db.SubTask{}).Where("root_task_id = ?", root.ID).Count(&count)
+	if count != 15 {
+		t.Fatalf("second rebalance changed attempts to %d", count)
+	}
+}
+
+func TestDynamicRebalanceDoesNotSplitRunningAttempt(t *testing.T) {
+	store := setupDispatchTestDB(t)
+	notifier := &fakeNotifier{online: map[string]bool{"agent-idle": true}}
+	seedAliveNode(t, store, "agent-idle", `{"target_type":"domain"}`, 4, 0)
+	sub := db.SubTask{ID: "running-large", TenantID: "default", Status: "Running", AgentID: "agent-busy", ChunkTargets: `["a.test","b.test","c.test","d.test"]`}
+	if err := store.Create(&sub).Error; err != nil {
+		t.Fatal(err)
+	}
+	c := newControllerForTest(t, store, notifier)
+	if err := c.rebalanceDispatching(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var count int64
+	store.Model(&db.SubTask{}).Count(&count)
+	if count != 1 {
+		t.Fatalf("running attempt was split into %d attempts", count)
+	}
+}
+
+func TestControllerWaitsForSubscribeBeforeRouting(t *testing.T) {
+	store := setupDispatchTestDB(t)
+	notifier := &fakeNotifier{online: map[string]bool{}}
+	c := newControllerForTest(t, store, notifier)
+
+	// Fresh heartbeat, Alive, and free capacity, but Subscribe is not up yet
+	// (the agent is still syncing rules after Register).
+	seedAliveNode(t, store, "agent-syncing", `{"target_type":"ip"}`, 2, 0)
+	seedPushSubTask(t, store, "sub-wait-sub", string(scanpolicy.DispatchStrategyControllerPush))
+
+	if err := c.dispatchNew(context.Background()); err != nil {
+		t.Fatalf("dispatchNew: %v", err)
+	}
+	if got := reloadSubTask(t, store, "sub-wait-sub").RoutedAgentID; got != "" {
+		t.Fatalf("must not route to an agent without Subscribe, got %q", got)
+	}
+
+	notifier.online["agent-syncing"] = true
+	if err := c.dispatchNew(context.Background()); err != nil {
+		t.Fatalf("dispatchNew after subscribe: %v", err)
+	}
+	if got := reloadSubTask(t, store, "sub-wait-sub").RoutedAgentID; got != "agent-syncing" {
+		t.Fatalf("expected routing after Subscribe, got %q", got)
 	}
 }

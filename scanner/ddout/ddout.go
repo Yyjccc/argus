@@ -75,11 +75,20 @@ type JSONFinding struct {
 }
 
 type JSONWeb struct {
-	Status   string `json:"status,omitempty"`
-	Title    string `json:"title,omitempty"`
-	Cert     string `json:"cert,omitempty"`
-	Size     string `json:"size,omitempty"`
-	Redirect string `json:"redirect,omitempty"`
+	Status       string `json:"status,omitempty"`
+	Title        string `json:"title,omitempty"`
+	Cert         string `json:"cert,omitempty"`
+	Size         string `json:"size,omitempty"`
+	Redirect     string `json:"redirect,omitempty"`
+	BodySHA256   string `json:"body_sha256,omitempty"`
+	BodyMD5      string `json:"body_md5,omitempty"`
+	BodySimhash  string `json:"body_simhash,omitempty"`
+	HeaderSHA256 string `json:"header_sha256,omitempty"`
+	FavIconMMH3  string `json:"favicon_mmh3,omitempty"`
+	CertSHA256   string `json:"cert_sha256,omitempty"`
+	Server       string `json:"server,omitempty"`
+	ContentType  string `json:"content_type,omitempty"`
+	BodyPreview  string `json:"body_preview,omitempty"`
 }
 
 type JSONGoPoc struct {

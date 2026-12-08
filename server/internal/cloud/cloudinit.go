@@ -23,6 +23,7 @@ type CloudInitVars struct {
 	Tags        string // 逗号分隔的标签字符串
 	PSK         string // Agent 预共享密钥
 	DownloadURL string // Agent 二进制下载地址（OSS 预签名 URL 或 Server HTTP URL）
+	Workers     int    // 每实例并发 worker 数；0=Agent 按 CPU 自动检测
 }
 
 // DefaultCloudInitTemplate 默认 Cloud-Init 模板
@@ -70,7 +71,8 @@ ExecStart=$AGENT_BIN \
     --id "{{.AgentID}}" \
     --api "{{.APIURL}}" \
     --tags "{{.Tags}}"{{if .PSK}} \
-    --psk "{{.PSK}}"{{end}}
+    --psk "{{.PSK}}"{{end}}{{if gt .Workers 0}} \
+    --workers "{{.Workers}}"{{end}}
 Restart=always
 RestartSec=5
 StandardOutput=append:/var/log/argus/agent.log

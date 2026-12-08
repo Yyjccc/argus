@@ -130,15 +130,24 @@ func (c *Config) GetAllCustomTemplateDirs() []string {
 	return []string{c.CustomS3TemplatesDirectory, c.CustomGitHubTemplatesDirectory, c.CustomGitLabTemplatesDirectory, c.CustomAzureTemplatesDirectory}
 }
 
-// IsCustomTemplate determines whether a given template is custom-built or part of the official Nuclei templates.
+// IsCustomTemplate reports whether the given template path lives inside any
+// of the configured custom-templates provider directories. Argus uses this to
+// decide whether a template's source may be embedded in result metadata.
 func (c *Config) IsCustomTemplate(templatePath string) bool {
-	cleaned := filepath.Clean(templatePath)
-	baseDir := filepath.Clean(c.TemplatesDirectory)
-	if !strings.HasPrefix(cleaned, baseDir) {
-		return true
+	templatePath = strings.TrimSpace(templatePath)
+	if templatePath == "" {
+		return false
 	}
-	for _, dir := range c.GetAllCustomTemplateDirs() {
-		if dir != "" && strings.HasPrefix(cleaned, filepath.Clean(dir)) {
+	for _, dir := range []string{
+		c.CustomS3TemplatesDirectory,
+		c.CustomGitHubTemplatesDirectory,
+		c.CustomGitLabTemplatesDirectory,
+		c.CustomAzureTemplatesDirectory,
+	} {
+		if dir == "" {
+			continue
+		}
+		if rel, err := filepath.Rel(dir, templatePath); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return true
 		}
 	}

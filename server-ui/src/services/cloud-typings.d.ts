@@ -32,6 +32,7 @@ declare namespace API {
     enabled: boolean;
     min_instances: number;
     max_instances: number;
+    agent_workers?: number;
     scale_up_threshold: number;
     scale_down_threshold: number;
     cooldown_seconds: number;

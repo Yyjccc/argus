@@ -12,8 +12,10 @@ import (
 )
 
 type resultPageForTest[T any] struct {
-	Items []T   `json:"items"`
-	Total int64 `json:"total"`
+	Items    []T   `json:"items"`
+	Total    int64 `json:"total"`
+	Page     int   `json:"page"`
+	PageSize int   `json:"page_size"`
 }
 
 func invokeTaskResultHandler(t *testing.T, path string, handler gin.HandlerFunc) *httptest.ResponseRecorder {

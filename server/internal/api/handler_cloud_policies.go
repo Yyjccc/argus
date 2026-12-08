@@ -36,6 +36,10 @@ func (h *CloudHandler) createCloudPolicy(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Cloud account is required"})
 		return
 	}
+	if req.AgentWorkers < 0 || req.AgentWorkers > 16 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "agent_workers must be between 0 and 16"})
+		return
+	}
 	if _, ok := h.loadCloudAccountForUse(c, req.CloudAccountID, false); !ok {
 		return
 	}
@@ -78,6 +82,13 @@ func (h *CloudHandler) updateCloudPolicy(c *gin.Context) {
 	delete(req, "tenant_id")
 	delete(req, "created_at")
 	delete(req, "updated_at")
+	if raw, exists := req["agent_workers"]; exists {
+		value, ok := raw.(float64)
+		if !ok || value < 0 || value > 16 || value != float64(int(value)) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "agent_workers must be an integer between 0 and 16"})
+			return
+		}
+	}
 	if accountID, ok := req["cloud_account_id"].(string); ok && strings.TrimSpace(accountID) != "" {
 		if _, ok := h.loadCloudAccountForUse(c, accountID, false); !ok {
 			return

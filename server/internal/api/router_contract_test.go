@@ -24,11 +24,11 @@ func TestAPIV1RouteContract(t *testing.T) {
 	}
 	sort.Strings(routes)
 
-	if len(routes) != 264 {
-		t.Fatalf("API v1 route count = %d, want 264\n%s", len(routes), strings.Join(routes, "\n"))
+	if len(routes) != 269 {
+		t.Fatalf("API v1 route count = %d, want 269\n%s", len(routes), strings.Join(routes, "\n"))
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(routes, "\n")+"\n")))
-	const expected = "0bc6215c640cc09ebcad43600bea69fb2b3401c6caddb243b0bf003063c2421f"
+	const expected = "bf9b97a71d836f3af1c56a92cca46fee07a221bcc96392a869959c73e5272546"
 	if digest != expected {
 		t.Fatalf("API v1 route contract hash = %s, want %s\n%s", digest, expected, strings.Join(routes, "\n"))
 	}

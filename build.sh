@@ -302,9 +302,48 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if ! command -v go >/dev/null 2>&1; then
-    echo -e "${RED}[!] 未找到 go，无法编译${NC}"
+# systemd / 服务进程常常只有 /usr/bin:/bin，登录 shell 里能用的 go 不在 PATH 中。
+resolve_go() {
+    if command -v go >/dev/null 2>&1; then
+        command -v go
+        return 0
+    fi
+    local candidates=(
+        "${ARGUS_GO_BIN:-}"
+        ${GOROOT:+"${GOROOT}/bin/go"}
+        "${HOME}/go/bin/go"
+        "${HOME}/.local/go/bin/go"
+        "${HOME}/sdk/go/bin/go"
+        /usr/local/go/bin/go
+        /usr/lib/go/bin/go
+        /usr/lib/golang/bin/go
+        /opt/go/bin/go
+        /usr/local/bin/go
+    )
+    local p
+    for p in "${candidates[@]}"; do
+        if [[ -n "$p" && -x "$p" ]]; then
+            printf '%s\n' "$p"
+            return 0
+        fi
+    done
+    return 1
+}
+
+if GO_BIN="$(resolve_go)"; then
+    export PATH="$(dirname "$GO_BIN"):${PATH:-/usr/local/bin:/usr/bin:/bin}"
+else
+    echo -e "${RED}[!] 未找到 go，无法编译（已搜索 PATH、GOROOT 和常用安装路径；可设置 ARGUS_GO_BIN，或把 go 加入服务进程的 PATH）${NC}"
     exit 1
+fi
+
+# 国内控制面经常访问不了 proxy.golang.org / sum.golang.org。
+# 未显式配置，或仍是官方默认值时，改用国内可到达的代理和校验库，避免拉完模块后卡在 checksum lookup。
+if [[ -z "${GOPROXY:-}" || "${GOPROXY}" == "https://proxy.golang.org,direct" || "${GOPROXY}" == "https://proxy.golang.org" ]]; then
+    export GOPROXY="https://goproxy.cn,direct"
+fi
+if [[ -z "${GOSUMDB:-}" || "${GOSUMDB}" == "sum.golang.org" ]]; then
+    export GOSUMDB="sum.golang.google.cn"
 fi
 
 if [[ "$LIST_ONLY" == "true" ]]; then

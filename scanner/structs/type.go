@@ -24,18 +24,27 @@ const (
 
 // WebInfo Web 页面信息。
 type WebInfo struct {
-	Status   string `json:"status,omitempty"`
-	Title    string `json:"title,omitempty"`
-	Cert     string `json:"cert,omitempty"`
-	Size     string `json:"size,omitempty"`
-	Redirect string `json:"redirect,omitempty"`
+	Status       string `json:"status,omitempty"`
+	Title        string `json:"title,omitempty"`
+	Cert         string `json:"cert,omitempty"`
+	Size         string `json:"size,omitempty"`
+	Redirect     string `json:"redirect,omitempty"`
+	BodySHA256   string `json:"body_sha256,omitempty"`
+	BodyMD5      string `json:"body_md5,omitempty"`
+	BodySimhash  string `json:"body_simhash,omitempty"`
+	HeaderSHA256 string `json:"header_sha256,omitempty"`
+	FavIconMMH3  string `json:"favicon_mmh3,omitempty"`
+	CertSHA256   string `json:"cert_sha256,omitempty"`
+	Server       string `json:"server,omitempty"`
+	ContentType  string `json:"content_type,omitempty"`
+	BodyPreview  string `json:"body_preview,omitempty"`
 }
 
 // CrawlSiteMsg 主动爬取在页面中提取的"同主机不同站点"关联资产候选。
 // 该候选站点本身不会被抓取，仅上报供服务端 AI/规则判定是否值得收录为资产。
 type CrawlSiteMsg struct {
-	SourceURL   string `json:"source_url,omitempty"`   // 发现该链接的页面 URL
-	URL         string `json:"url,omitempty"`          // 候选站点 URL（scheme://host:port）
+	SourceURL   string `json:"source_url,omitempty"` // 发现该链接的页面 URL
+	URL         string `json:"url,omitempty"`        // 候选站点 URL（scheme://host:port）
 	Scheme      string `json:"scheme,omitempty"`
 	Host        string `json:"host,omitempty"` // 主机名或 IP
 	Port        int    `json:"port,omitempty"`
@@ -73,15 +82,17 @@ type OutputMessage struct {
 	AdditionalMsg string           `json:"am,omitempty"`
 	// Tag marks special asset classes for Server-side asset tagging, e.g.
 	// "cdn" for suspected CDN assets. Old peers ignore the unknown field.
-	Tag               string            `json:"tag,omitempty"`
-	Show              string            `json:"-"`
-	Nuclei            string            `json:"nuclei,omitempty"`
-	Source            string            `json:"source,omitempty"` // 父目标（归一化），扫描链路溯源；由 OutputHook 收口打标
-	CrawlSite         *CrawlSiteMsg     `json:"crawl_site,omitempty"`
-	SensitiveInfo     *SensitiveInfoMsg `json:"sensitive_info,omitempty"`
+	Tag           string            `json:"tag,omitempty"`
+	Show          string            `json:"-"`
+	Nuclei        string            `json:"nuclei,omitempty"`
+	Source        string            `json:"source,omitempty"` // 父目标（归一化），扫描链路溯源；由 OutputHook 收口打标
+	CrawlSite     *CrawlSiteMsg     `json:"crawl_site,omitempty"`
+	SensitiveInfo *SensitiveInfoMsg `json:"sensitive_info,omitempty"`
 }
 
 type Config struct {
+	// Server-sealed continuation parents for approved crawl follow-up inputs.
+	InputLineageParents map[string]string
 	// ExecutionMode and validation plans are internal Server-to-Agent
 	// fields. Public task creation deliberately does not accept them; they are
 	// populated only after a version-bound validation authorization.

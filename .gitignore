@@ -37,6 +37,8 @@ scanner/common/config/*
 !scanner/common/config/active-fingerprints/**
 !scanner/common/config/pocs/
 !scanner/common/config/pocs/**
+!scanner/common/config/active-fingerprints/
+!scanner/common/config/active-fingerprints/**
 !scanner/common/config/dict/
 !scanner/common/config/dict/**
 !scanner/common/config/AGENTS.md

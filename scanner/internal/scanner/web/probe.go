@@ -108,11 +108,20 @@ func (rt *Runtime) URLCallback(resp runner.Result) {
 		rt.emit(structs.OutputMessage{
 			Type: "Web",
 			Web: structs.WebInfo{
-				Status:   strconv.Itoa(resp.StatusCode),
-				Title:    resp.Title,
-				Cert:     compactCertificate(resp),
-				Size:     strconv.Itoa(resp.ContentLength),
-				Redirect: webRedirect(resp),
+				Status:       strconv.Itoa(resp.StatusCode),
+				Title:        resp.Title,
+				Cert:         compactCertificate(resp),
+				Size:         strconv.Itoa(resp.ContentLength),
+				Redirect:     webRedirect(resp),
+				BodySHA256:   hashValue(resp, "body_sha256"),
+				BodyMD5:      hashValue(resp, "body_md5"),
+				BodySimhash:  hashValue(resp, "body_simhash"),
+				HeaderSHA256: hashValue(resp, "header_sha256"),
+				FavIconMMH3:  resp.FavIconMMH3,
+				CertSHA256:   certificateSHA256(resp),
+				Server:       resp.WebServer,
+				ContentType:  resp.ContentType,
+				BodyPreview:  normalizedBodyPreview(resp.Body),
 			},
 			URI:    resp.URL,
 			Finger: rt.matchAllFingers(resp),
@@ -522,6 +531,13 @@ func TLSLikelyPort(port string) bool {
 	default:
 		return false
 	}
+}
+
+func certificateSHA256(resp runner.Result) string {
+	if resp.TLSData == nil || resp.TLSData.CertificateResponse == nil {
+		return ""
+	}
+	return strings.TrimSpace(resp.TLSData.CertificateResponse.FingerprintHash.SHA256)
 }
 
 func compactCertificate(resp runner.Result) string {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -13,17 +14,16 @@ import (
 	"github.com/TokEat/argus/server/internal/db"
 	"github.com/TokEat/argus/shared/proto/go/targetutil"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // ContentWorkerOptions 配置内容分析（关联资产研判 + 敏感信息提取 + 资产回流）后台 worker。
 type ContentWorkerOptions struct {
-	Client       ChatClient      // nil → HTTPClient（真实 LLM）
-	Interval     time.Duration   // 扫描周期，默认 30s
-	InitialDelay time.Duration   // 启动后首次扫描延迟，默认 12s
-	DecideBatch  int             // 每 tick 最多研判的关联站点候选数，默认 15
-	ExtractBatch int             // 每 tick 一批敏感信息提取条数，默认 8
-	PromoteBatch int             // 每 tick 最多回流的资产数，默认 25
+	Client       ChatClient    // nil → HTTPClient（真实 LLM）
+	Interval     time.Duration // 扫描周期，默认 30s
+	InitialDelay time.Duration // 启动后首次扫描延迟，默认 12s
+	DecideBatch  int           // 每 tick 最多研判的关联站点候选数，默认 15
+	ExtractBatch int           // 每 tick 一批敏感信息提取条数，默认 8
+	PromoteBatch int           // 每 tick 最多回流的资产数，默认 25
 }
 
 func (o *ContentWorkerOptions) withDefaults() {
@@ -45,8 +45,8 @@ func (o *ContentWorkerOptions) withDefaults() {
 }
 
 // StartContentAnalysisWorker 启动后台 worker：周期研判关联站点候选、批量提取敏感信息，
-// 并把 confirmed 的关联站点回流为资产（protocol='crawl'）。不侵入结果上报链路，
-// LLM 不可用时静默跳过（行保持 pending 等待下次重试）。
+// 并把 confirmed 的关联站点回流为资产及有界下游扫描。LLM 不可用时只保留
+// 未决行 pending，已确认行继续完成原子回流/入队；不重启已取消任务。
 func StartContentAnalysisWorker(ctx context.Context, store *gorm.DB, opts ContentWorkerOptions) {
 	opts.withDefaults()
 	go func() {
@@ -76,6 +76,9 @@ func RunContentAnalysisTick(ctx context.Context, store *gorm.DB, opts ContentWor
 	if !LoadContentAnalysisEnabled(store) {
 		return
 	}
+	suppressStoredCrawlSites(ctx, store, opts.DecideBatch+opts.PromoteBatch)
+	// Confirmed (including non-AI) decisions must not depend on LLM availability.
+	defer promoteConfirmedCrawlSites(ctx, store, opts.PromoteBatch)
 	cfg, err := LoadConfig(store)
 	if err != nil {
 		if errors.Is(err, ErrMissingConfig) {
@@ -90,7 +93,6 @@ func RunContentAnalysisTick(ctx context.Context, store *gorm.DB, opts ContentWor
 	}
 	decidePendingCrawlSites(ctx, store, client, cfg, opts.DecideBatch)
 	extractPendingSensitive(ctx, store, client, cfg, opts.ExtractBatch)
-	promoteConfirmedCrawlSites(ctx, store, opts.PromoteBatch)
 }
 
 // decidePendingCrawlSites 对 ai_control 且 pending 的关联站点候选做价值/判重研判。
@@ -106,7 +108,15 @@ func decidePendingCrawlSites(ctx context.Context, store *gorm.DB, client ChatCli
 	}
 	for i := range cands {
 		cand := cands[i]
-		existing := existingProjectTargets(store, cand.ProjectID)
+		exists, err := db.CrawlHostAlreadyStored(store.WithContext(ctx), cand)
+		if err != nil {
+			continue
+		}
+		if exists {
+			store.Model(&cand).Where("ai_status = ?", "pending").Updates(map[string]interface{}{"ai_status": "duplicate", "ai_reason": db.CrawlHostStoredReason})
+			continue
+		}
+		existing := existingProjectTargets(store, cand.TenantID, cand.ProjectID)
 		raw, err := client.CompleteJSON(ctx, cfg, buildCrawlSiteDecisionMessages(cand, existing))
 		if err != nil {
 			log.Printf("[AI] crawl site decide failed id=%d: %v", cand.ID, err)
@@ -186,7 +196,7 @@ func extractPendingSensitive(ctx context.Context, store *gorm.DB, client ChatCli
 func promoteConfirmedCrawlSites(ctx context.Context, store *gorm.DB, limit int) {
 	var cands []db.CrawlSiteCandidate
 	if err := store.WithContext(ctx).
-		Where("ai_status = ? AND asset_promoted = ?", "confirmed", false).
+		Where("ai_status = ? AND (scan_status = ? OR scan_status IS NULL)", "confirmed", "").
 		Order("id").
 		Limit(limit).
 		Find(&cands).Error; err != nil {
@@ -201,7 +211,7 @@ func promoteConfirmedCrawlSites(ctx context.Context, store *gorm.DB, limit int) 
 		}
 		// 端口/子域候选维持 host:port；路径反代/隐藏端点候选 target 带首段路径，
 		// 使 host:port/app1 与 host:port 成为不同资产（OnConflict 按 target 隔离）。
-		target := targetutil.NormalizeTarget(cand.Host + ":" + strconv.Itoa(cand.Port))
+		target := targetutil.NormalizeTarget(net.JoinHostPort(cand.Host, strconv.Itoa(cand.Port)))
 		if cand.SiteType == "path_app" || cand.SiteType == "hidden_path" {
 			target = targetutil.NormalizeTargetWithPath(cand.URL)
 			tagsMap["site_type"] = cand.SiteType
@@ -224,6 +234,7 @@ func promoteConfirmedCrawlSites(ctx context.Context, store *gorm.DB, limit int) 
 			RootTaskID: cand.RootTaskID,
 			Target:     target,
 			Protocol:   "crawl",
+			Source:     targetutil.NormalizeTarget(cand.SourceURL),
 			Port:       cand.Port,
 			URL:        cand.URL,
 			Service:    cand.Scheme,
@@ -232,28 +243,33 @@ func promoteConfirmedCrawlSites(ctx context.Context, store *gorm.DB, limit int) 
 			CreatedAt:  now,
 			UpdatedAt:  now,
 		}
-		err := store.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "project_id"}, {Name: "target"}, {Name: "protocol"}},
-			DoUpdates: clause.AssignmentColumns([]string{"task_id", "root_task_id", "url", "service", "status", "updated_at"}),
-		}).Create(&asset).Error
-		if err != nil {
+		if err := db.PromoteCrawlCandidate(store.WithContext(ctx), cand.ID, asset); err != nil {
 			log.Printf("[AI] crawl site promote id=%d failed: %v", cand.ID, err)
-			continue // 不标记 asset_promoted，下轮重试
-		}
-		if err := store.Model(&db.CrawlSiteCandidate{}).Where("id = ?", cand.ID).
-			Update("asset_promoted", true).Error; err != nil {
-			log.Printf("[AI] crawl site promote mark id=%d failed: %v", cand.ID, err)
 		}
 	}
 }
 
 // existingProjectTargets 返回项目已收录资产的去重 target（截断，供 AI 判重上下文）。
-func existingProjectTargets(store *gorm.DB, projectID string) []string {
+func existingProjectTargets(store *gorm.DB, tenantID, projectID string) []string {
 	var targets []string
 	store.Model(&db.Asset{}).
-		Where("project_id = ?", projectID).
+		Where("tenant_id = ? AND project_id = ?", tenantID, projectID).
 		Distinct().
 		Limit(200).
 		Pluck("target", &targets)
 	return targets
+}
+
+// Retain historical rows but remove already-stored hosts from actionable review.
+func suppressStoredCrawlSites(ctx context.Context, store *gorm.DB, limit int) {
+	var rows []db.CrawlSiteCandidate
+	if store.WithContext(ctx).Where("asset_promoted = ? AND ai_status IN ?", false, []string{"pending", "confirmed"}).Order("id").Limit(limit).Find(&rows).Error != nil {
+		return
+	}
+	for _, c := range rows {
+		exists, err := db.CrawlHostAlreadyStored(store.WithContext(ctx), c)
+		if err == nil && exists {
+			store.Model(&c).Where("asset_promoted = ? AND ai_status IN ?", false, []string{"pending", "confirmed"}).Updates(map[string]interface{}{"ai_status": "duplicate", "ai_reason": db.CrawlHostStoredReason, "scan_status": "skipped"})
+		}
+	}
 }

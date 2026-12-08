@@ -20,8 +20,11 @@ func contentTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := store.AutoMigrate(&db.SystemConfig{}, &db.CrawlSiteCandidate{}, &db.SensitiveFinding{}, &db.Asset{}); err != nil {
+	if err := store.AutoMigrate(&db.SystemConfig{}, &db.CrawlSiteCandidate{}, &db.SensitiveFinding{}, &db.Asset{}, &db.Project{}, &db.RootTask{}, &db.SubTask{}, &db.TaskBatch{}, &db.TaskConfigRevision{}, &db.TaskAudit{}); err != nil {
 		t.Fatalf("automigrate: %v", err)
+	}
+	if err := store.Create(&db.Project{ID: "proj-1", TenantID: "default", Status: "active", Scope: "[]"}).Error; err != nil {
+		t.Fatal(err)
 	}
 	return store
 }

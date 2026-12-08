@@ -419,6 +419,7 @@ argus/
 | [租户隔离与角色权限划分](docs/tenant-rbac.md) | 当前租户边界、三档角色和后端接口权限矩阵 |
 | [数据库设计总览](docs/db_schema.md) | 当前 schema、索引策略、项目隔离演进与规则库初始化机制 |
 | [分布式扫描架构](docs/distributed-scan-architecture.md) | 控制面 / 数据面架构、Agent-Pull 调度与 Agent 扫描流水线 |
+| [扫描对抗哨兵](docs/scan-sentinel.md) | Web catch-all/重复站点过滤、动态页面归一化、AI 复核边界与 Agent 封禁替换 |
 | [CLI 参数说明](CLI.md) | Standalone CLI 扫描参数、默认值和常用例子 |
 | [技术白皮书](docs/argus-technical-whitepaper.md) | 对外技术定位、核心闭环、典型场景与演进路线 |
 

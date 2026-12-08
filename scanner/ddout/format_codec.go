@@ -19,8 +19,12 @@ func jsonFinding(msg OutputMessage) *JSONFinding {
 		Finger: msg.Finger, Domain: msg.Domain, URI: msg.URI, City: msg.City,
 		AdditionalMsg: msg.AdditionalMsg, Nuclei: msg.Nuclei,
 	}
-	if msg.Web.Status != "" || msg.Web.Title != "" || msg.Web.Cert != "" || msg.Web.Size != "" || msg.Web.Redirect != "" {
-		finding.Web = &JSONWeb{Status: msg.Web.Status, Title: msg.Web.Title, Cert: msg.Web.Cert, Size: msg.Web.Size, Redirect: msg.Web.Redirect}
+	if msg.Web.Status != "" || msg.Web.Title != "" || msg.Web.Cert != "" || msg.Web.Size != "" || msg.Web.Redirect != "" || msg.Web.BodySHA256 != "" || msg.Web.BodyMD5 != "" || msg.Web.BodySimhash != "" || msg.Web.HeaderSHA256 != "" || msg.Web.FavIconMMH3 != "" || msg.Web.CertSHA256 != "" || msg.Web.Server != "" || msg.Web.ContentType != "" || msg.Web.BodyPreview != "" {
+		finding.Web = &JSONWeb{
+			Status: msg.Web.Status, Title: msg.Web.Title, Cert: msg.Web.Cert, Size: msg.Web.Size, Redirect: msg.Web.Redirect,
+			BodySHA256: msg.Web.BodySHA256, BodyMD5: msg.Web.BodyMD5, BodySimhash: msg.Web.BodySimhash, HeaderSHA256: msg.Web.HeaderSHA256,
+			FavIconMMH3: msg.Web.FavIconMMH3, CertSHA256: msg.Web.CertSHA256, Server: msg.Web.Server, ContentType: msg.Web.ContentType, BodyPreview: msg.Web.BodyPreview,
+		}
 	}
 	if msg.GoPoc.PocName != "" || msg.GoPoc.Security != "" || msg.GoPoc.Description != "" || msg.GoPoc.Target != "" || msg.GoPoc.InfoLeft != "" || msg.GoPoc.InfoRight != "" || msg.GoPoc.ShowMsg != "" || len(msg.GoPoc.Exchanges) > 0 {
 		finding.GoPoc = &JSONGoPoc{
@@ -40,7 +44,11 @@ func (finding JSONFinding) outputMessage() OutputMessage {
 		AdditionalMsg: finding.AdditionalMsg, Nuclei: finding.Nuclei,
 	}
 	if finding.Web != nil {
-		msg.Web = WebInfo{Status: finding.Web.Status, Title: finding.Web.Title, Cert: finding.Web.Cert, Size: finding.Web.Size, Redirect: finding.Web.Redirect}
+		msg.Web = WebInfo{
+			Status: finding.Web.Status, Title: finding.Web.Title, Cert: finding.Web.Cert, Size: finding.Web.Size, Redirect: finding.Web.Redirect,
+			BodySHA256: finding.Web.BodySHA256, BodyMD5: finding.Web.BodyMD5, BodySimhash: finding.Web.BodySimhash, HeaderSHA256: finding.Web.HeaderSHA256,
+			FavIconMMH3: finding.Web.FavIconMMH3, CertSHA256: finding.Web.CertSHA256, Server: finding.Web.Server, ContentType: finding.Web.ContentType, BodyPreview: finding.Web.BodyPreview,
+		}
 	}
 	if finding.GoPoc != nil {
 		msg.GoPoc = GoPocsResultType{

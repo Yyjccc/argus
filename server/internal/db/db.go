@@ -316,12 +316,15 @@ type Asset struct {
 	Tags        string     `gorm:"type:jsonb"`
 	// CDN 标记疑似 CDN 资产：CDN-Domain 记录本身，以及来自 CDN 域名的
 	// Web / Domain-Bind 探测结果。仅作展示与过滤，不影响扫描行为。
-	CDN       bool   `gorm:"default:false"`
-	Status    string `gorm:"default:'alive';index"`
-	OwnerID   string `gorm:"index"`
-	CredID    string `gorm:"index"`
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	CDN    bool   `gorm:"default:false"`
+	Status string `gorm:"default:'alive';index"`
+	// 哨兵复核后的结果质量标记；原始资产保留，不计入可信 Web 站点数。
+	TaintStatus string `gorm:"index"`
+	TaintReason string `gorm:"type:text"`
+	OwnerID     string `gorm:"index"`
+	CredID      string `gorm:"index"`
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 // SubdomainPassiveCache caches Server-side passive subdomain enumeration per

@@ -60,6 +60,7 @@ func TestCollectAssetResultStatsIgnoresListOrdering(t *testing.T) {
 	assets := []db.Asset{
 		{TenantID: "tenant-a", ProjectID: "p", TaskID: "t", Target: "https://a.example", Protocol: "Web"},
 		{TenantID: "tenant-a", ProjectID: "p", TaskID: "t", Target: "1.1.1.1:80", Protocol: "PortScan", Port: 80},
+		{TenantID: "tenant-a", ProjectID: "p", TaskID: "t", Target: "https://catchall.example", Protocol: "Web", TaintStatus: "suspect_catchall"},
 	}
 	if err := store.Create(&assets).Error; err != nil {
 		t.Fatal(err)
@@ -68,7 +69,7 @@ func TestCollectAssetResultStatsIgnoresListOrdering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stats.Total != 2 || stats.Web != 1 || stats.HostPort != 1 {
+	if stats.Total != 3 || stats.Web != 1 || stats.WebObservations != 1 || stats.HostPort != 1 {
 		t.Fatalf("stats=%+v", stats)
 	}
 }

@@ -1,5 +1,23 @@
 # Changelog
 
+## [Platform] 2026-11-18 — 扫描结果 Excel 工作簿导入与导出
+
+### Server 与 API
+
+| 变更 | 文件 | 说明 |
+|------|------|------|
+| 扫描结果工作簿解析/写出 | `server/internal/scanworkbook` | 兼容本平台已导出的五表 `.xlsx`（资产总表、指纹明细、扫描发现、发现证据、目标完成情况）；表头在前 20 行内查找；证据按 30,000 个 UTF-16 码元分段并可还原 |
+| 导入接入现有链路 | `server/internal/api/handler_project_data.go`、`handler_scan_workbook.go` | `POST /api/v1/projects/import` 按文件头识别 gzip 项目数据包或 xlsx 扫描结果；xlsx 走同一 new/merge 与租户/项目隔离；工作簿 upsert 同时更新资产标签（记录来源/跳转）和漏洞 host/port；导入会创建或复用一条已完成扫描任务，并把结果绑到该任务，便于在扫描任务/扫描结果中查看 |
+| 同格式导出 | `server/internal/api/handler_scan_workbook.go`、`handler_results.go`、`routes.go`、`middleware_rbac.go` | 新增 `GET /api/v1/reports/export/scan-workbook`（viewer）；文件名 `{项目}-资产扫描全量结果-含应用名称与指纹-{YYYYMMDD}.xlsx` |
+
+### Frontend
+
+| 变更 | 文件 | 说明 |
+|------|------|------|
+| 导入接受 xlsx | `server-ui/src/components/ProjectDataImportModal.tsx` | 项目数据导入同时接受 `.argus.json.gz` 与扫描结果 `.xlsx` |
+| Excel 导出入口 | `server-ui/src/pages/ProjectData.tsx`、`TaskResults.tsx`、`services/api.ts` | 项目数据与任务结果页增加「导出 Excel」 |
+
+
 ## [Platform] 2026-07-06 — 解析 IP 扫描开关、内网解析语义修正与域名/IP 关联展示
 
 ### Scanner

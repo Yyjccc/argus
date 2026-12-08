@@ -56,6 +56,7 @@ type CloudScalingPolicy struct {
 	Enabled            bool       `gorm:"default:false;index" json:"enabled"`           // 是否启用
 	MinInstances       int        `gorm:"default:0" json:"min_instances"`               // 最小实例数
 	MaxInstances       int        `gorm:"default:5" json:"max_instances"`               // 最大实例数（硬上限，防止计费失控）
+	AgentWorkers       int        `gorm:"default:0" json:"agent_workers"`               // 每实例 Agent worker 数；0=按 CPU 自动（扩容估算按 4）
 	ScaleUpThreshold   int        `gorm:"default:50" json:"scale_up_threshold"`         // 队列积压超过此值时触发扩容
 	ScaleDownThreshold int        `gorm:"default:3" json:"scale_down_threshold"`        // 空闲节点数超过此值时触发缩容
 	CooldownSeconds    int        `gorm:"default:300" json:"cooldown_seconds"`          // 扩缩容冷却时间（秒），防止震荡

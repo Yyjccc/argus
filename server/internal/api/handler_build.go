@@ -506,6 +506,7 @@ func runBuildJob(jobID uint) {
 		}
 		cmd := exec.CommandContext(ctx, "./build.sh", args...)
 		cmd.Dir = "."
+		cmd.Env = withBuildCommandEnv(os.Environ())
 		cmd.Stdout = &output
 		cmd.Stderr = &output
 		err = cmd.Run()

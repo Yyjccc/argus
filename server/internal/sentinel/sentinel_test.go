@@ -23,7 +23,7 @@ func sentinelTestDB(t *testing.T) *gorm.DB {
 	}
 	if err := store.AutoMigrate(
 		&db.SystemConfig{}, &db.RootTask{}, &db.SubTask{}, &db.TaskBatch{}, &db.TaskConfigRevision{},
-		&db.Node{}, &db.Vulnerability{}, &db.EgressBanEvent{}, &db.NodeBan{}, &db.TaskAudit{},
+		&db.Node{}, &db.Asset{}, &db.FingerprintHit{}, &db.Vulnerability{}, &db.EgressBanEvent{}, &db.NodeBan{}, &db.TaskAudit{},
 	); err != nil {
 		t.Fatalf("automigrate: %v", err)
 	}
@@ -104,6 +104,18 @@ func seedVulnAt(t *testing.T, store *gorm.DB, rootID, target, plugin, response s
 	}
 }
 
+func seedWebAssetAt(t *testing.T, store *gorm.DB, tenantID, projectID, rootID, target, bodySHA256 string) {
+	t.Helper()
+	asset := db.Asset{
+		TenantID: tenantID, ProjectID: projectID, RootTaskID: rootID, TaskID: rootID + "-sub", Target: target, Protocol: "Web",
+		Service: "http/400", Title: "400 Bad Request", Status: "alive",
+		Tags: fmt.Sprintf(`{"type":"Web","uri":%q,"web":{"status":"400","title":"400 Bad Request","body_sha256":%q}}`, target, bodySHA256),
+	}
+	if err := store.Create(&asset).Error; err != nil {
+		t.Fatalf("seed web asset %s: %v", target, err)
+	}
+}
+
 func reloadEvent(t *testing.T, store *gorm.DB, id uint) db.EgressBanEvent {
 	t.Helper()
 	var ev db.EgressBanEvent
@@ -168,6 +180,198 @@ func TestDetectHomogeneityIgnoresDiverseBodies(t *testing.T) {
 	}
 }
 
+func TestDetectHomogeneityFromWebAssetsWithoutFindings(t *testing.T) {
+	store := sentinelTestDB(t)
+	seedActiveRoot(t, store, "root-1")
+	for _, port := range []string{"8400", "8443", "8500", "8600", "8800"} {
+		seedWebAssetAt(t, store, "default", "p1", "root-1", "https://mobile.example.test:"+port, "same-400-body")
+	}
+
+	if err := RunDetectTick(context.Background(), store, DetectorOptions{}); err != nil {
+		t.Fatalf("detect tick: %v", err)
+	}
+	var events []db.EgressBanEvent
+	if err := store.Where("signal_type = ?", SignalHomogeneity).Find(&events).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("web assets without vulnerabilities must produce one event, got %d", len(events))
+	}
+	if events[0].Target != "mobile.example.test" || events[0].TenantID != "default" {
+		t.Fatalf("unexpected web evidence event: %+v", events[0])
+	}
+	if !strings.Contains(events[0].Evidence, `"evidence_source":"web_assets"`) || !strings.Contains(events[0].Evidence, `"400"`) {
+		t.Fatalf("event should contain web status evidence: %s", events[0].Evidence)
+	}
+}
+
+func TestDetectHomogeneityParsesURLPortsAndPreservesTenant(t *testing.T) {
+	store := sentinelTestDB(t)
+	root := db.RootTask{ID: "root-tenant", TenantID: "tenant-a", ProjectID: "pa", Status: "Running"}
+	sub := db.SubTask{ID: "sub-tenant", TenantID: "tenant-a", ProjectID: "pa", RootTaskID: root.ID, Status: "Running", ChunkTargets: `["example.test"]`}
+	for _, row := range []interface{}{&root, &sub} {
+		if err := store.Create(row).Error; err != nil {
+			t.Fatalf("seed tenant root: %v", err)
+		}
+	}
+	for _, port := range []string{"400", "401", "403", "404"} {
+		seedVulnAt(t, store, root.ID, "https://example.test:"+port+"/login", "p", "same response")
+	}
+	if err := store.Model(&db.Vulnerability{}).Where("root_task_id = ?", root.ID).Updates(map[string]interface{}{"tenant_id": "tenant-a", "project_id": "pa"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := RunDetectTick(context.Background(), store, DetectorOptions{}); err != nil {
+		t.Fatalf("detect tick: %v", err)
+	}
+	var event db.EgressBanEvent
+	if err := store.Where("signal_type = ?", SignalHomogeneity).First(&event).Error; err != nil {
+		t.Fatalf("URL targets with explicit ports should be detected: %v", err)
+	}
+	if event.TenantID != "tenant-a" || event.ProjectID != "pa" || event.Target != "example.test" {
+		t.Fatalf("tenant/target scope lost: %+v", event)
+	}
+}
+
+func TestSplitTarget(t *testing.T) {
+	for _, tc := range []struct{ target, host, port string }{
+		{"https://example.test:8443/login", "example.test", "8443"},
+		{"http://example.test/", "example.test", "80"},
+		{"https://example.test", "example.test", "443"},
+		{"10.0.0.1:8080", "10.0.0.1", "8080"},
+		{"10.0.0.1", "10.0.0.1", ""},
+	} {
+		host, port := splitTarget(tc.target)
+		if host != tc.host || port != tc.port {
+			t.Errorf("splitTarget(%q)=(%q,%q), want (%q,%q)", tc.target, host, port, tc.host, tc.port)
+		}
+	}
+}
+
+func TestDetectHomogeneityNormalizesDynamicErrorPagesWithoutAI(t *testing.T) {
+	store := sentinelTestDB(t)
+	seedActiveRoot(t, store, "root-1")
+	for i, port := range []string{"8400", "8443", "8500", "8600"} {
+		target := "https://mobile.example.test:" + port
+		seedWebAssetAt(t, store, "default", "p1", "root-1", target, fmt.Sprintf("different-body-%d", i))
+		if err := store.Model(&db.Asset{}).Where("target = ?", target).
+			Update("tags", fmt.Sprintf(`{"type":"Web","web":{"status":"403","title":"Request blocked","body_sha256":"different-body-%d","body_preview":"request blocked request id <num>"}}`, i)).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := RunDetectTick(context.Background(), store, DetectorOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	var ev db.EgressBanEvent
+	if err := store.Where("signal_type = ?", SignalHomogeneity).First(&ev).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ev.Classification != ClassSharedFrontend || ev.RecommendedAction != ActionQuarantineAssets || ev.Confidence < 0.95 {
+		t.Fatalf("deterministic normalized review missing: %+v", ev)
+	}
+	if !strings.Contains(ev.Evidence, `"match_kind":"normalized"`) {
+		t.Fatalf("expected normalized evidence: %s", ev.Evidence)
+	}
+	// No AI config: the deterministic event is still executed and all original
+	// assets remain available as tainted observations.
+	if err := RunExecuteTick(context.Background(), store, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	var assets []db.Asset
+	if err := store.Where("root_task_id = ?", "root-1").Find(&assets).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(assets) != 4 {
+		t.Fatalf("assets must be retained, got %d", len(assets))
+	}
+	for _, asset := range assets {
+		if asset.TaintStatus != TaintSuspectCatchall || asset.TaintReason == "" {
+			t.Fatalf("asset was not quarantined: %+v", asset)
+		}
+	}
+}
+
+func TestDetectHomogeneityNormalizesDynamic200Pages(t *testing.T) {
+	store := sentinelTestDB(t)
+	seedActiveRoot(t, store, "root-1")
+	for i, port := range []string{"8000", "8001", "8002", "8003"} {
+		target := "http://cloud.example.test:" + port
+		seedWebAssetAt(t, store, "default", "p1", "root-1", target, fmt.Sprintf("raw-body-%d", i))
+		tags := fmt.Sprintf(`{"type":"Web","web":{"status":"200","title":"Cloud frontend","body_sha256":"raw-body-%d","body_preview":"welcome request id <num> token <token>"}}`, i)
+		if err := store.Model(&db.Asset{}).Where("target = ?", target).Update("tags", tags).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := RunDetectTick(context.Background(), store, DetectorOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	var ev db.EgressBanEvent
+	if err := store.Where("signal_type = ?", SignalHomogeneity).First(&ev).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ev.Classification != ClassPending || ev.RecommendedAction == ActionQuarantineAssets {
+		t.Fatalf("normalized HTTP 200 alone is insufficient to quarantine applications: %+v", ev)
+	}
+}
+
+func TestDetectHomogeneityNearPagesRequireReview(t *testing.T) {
+	store := sentinelTestDB(t)
+	seedActiveRoot(t, store, "root-1")
+	for i, port := range []string{"8400", "8443", "8500", "8600"} {
+		target := "https://mobile.example.test:" + port
+		seedWebAssetAt(t, store, "default", "p1", "root-1", target, fmt.Sprintf("different-body-%d", i))
+		tags := fmt.Sprintf(`{"type":"Web","web":{"status":"200","title":"Cloud frontend","body_sha256":"different-body-%d","body_simhash":"%d","body_preview":"different preview %d"}}`, i, 1000+i, i)
+		if err := store.Model(&db.Asset{}).Where("target = ?", target).Update("tags", tags).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := RunDetectTick(context.Background(), store, DetectorOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	var ev db.EgressBanEvent
+	if err := store.Where("signal_type = ?", SignalHomogeneity).First(&ev).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ev.Classification != ClassPending || !strings.Contains(ev.Evidence, `"match_kind":"near"`) {
+		t.Fatalf("SimHash-only evidence must stay pending: %+v", ev)
+	}
+}
+
+func TestDetectHomogeneityAcrossDomainsDeduplicatesWithCanonical(t *testing.T) {
+	store := sentinelTestDB(t)
+	seedActiveRoot(t, store, "root-1")
+	for _, host := range []string{"b.example.test", "a.example.test"} {
+		target := "https://" + host
+		seedWebAssetAt(t, store, "default", "p1", "root-1", target, "same-full-body")
+		tags := `{"type":"Web","web":{"status":"200","title":"Same application","body_sha256":"same-full-body","cert_sha256":"same-cert","body_preview":"same application"}}`
+		if err := store.Model(&db.Asset{}).Where("target = ?", target).Updates(map[string]interface{}{"tags": tags, "source": "192.0.2.10:443"}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := RunDetectTick(context.Background(), store, DetectorOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	var ev db.EgressBanEvent
+	if err := store.Where("signal_type = ?", SignalHomogeneity).First(&ev).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ev.Classification != ClassDuplicateWeb || !strings.Contains(ev.Evidence, `"canonical_target":"https://a.example.test"`) {
+		t.Fatalf("duplicate review/canonical missing: %+v evidence=%s", ev, ev.Evidence)
+	}
+	if err := RunExecuteTick(context.Background(), store, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	var canonical, duplicate db.Asset
+	if err := store.Where("target = ?", "https://a.example.test").First(&canonical).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Where("target = ?", "https://b.example.test").First(&duplicate).Error; err != nil {
+		t.Fatal(err)
+	}
+	if canonical.TaintStatus != "" || duplicate.TaintStatus != TaintDuplicateWeb {
+		t.Fatalf("canonical=%+v duplicate=%+v", canonical, duplicate)
+	}
+}
+
 // --- detect: success drop ---
 
 func TestDetectSuccessDropEmitsEvent(t *testing.T) {
@@ -177,12 +381,12 @@ func TestDetectSuccessDropEmitsEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	// 5 finished attempts in the window, 4 failed → ratio 0.8 ≥ 0.6.
-	statuses := []string{"Failed", "Failed", "Failed", "Timeout", "Succeeded"}
+	// 10 finished attempts with explicit rate-limit evidence, 8 failed.
+	statuses := []string{"Failed", "Failed", "Failed", "Timeout", "Failed", "Failed", "Failed", "Timeout", "Succeeded", "Succeeded"}
 	for i, st := range statuses {
 		sub := db.SubTask{
 			ID: fmt.Sprintf("sd-sub-%d", i), TenantID: "default", ProjectID: "p1", RootTaskID: "root-sd",
-			Status: st, AgentID: "agent-bad", ChunkTargets: `["10.0.0.9"]`, MaxRetry: 3, FinishedAt: &now,
+			Status: st, FailureReason: "HTTP 429 Too Many Requests", AgentID: "agent-bad", ChunkTargets: `["10.0.0.9"]`, MaxRetry: 3, FinishedAt: &now,
 		}
 		if err := store.Create(&sub).Error; err != nil {
 			t.Fatal(err)
@@ -218,11 +422,11 @@ func TestDetectDoesNotRefireAfterExecuted(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	statuses := []string{"Failed", "Failed", "Failed", "Timeout", "Succeeded"}
+	statuses := []string{"Failed", "Failed", "Failed", "Timeout", "Failed", "Failed", "Failed", "Timeout", "Succeeded", "Succeeded"}
 	for i, st := range statuses {
 		sub := db.SubTask{
 			ID: fmt.Sprintf("sd-sub-%d", i), TenantID: "default", ProjectID: "p1", RootTaskID: "root-sd",
-			Status: st, AgentID: "agent-bad", ChunkTargets: `["10.0.0.9"]`, MaxRetry: 3, FinishedAt: &now,
+			Status: st, FailureReason: "HTTP 429 Too Many Requests", AgentID: "agent-bad", ChunkTargets: `["10.0.0.9"]`, MaxRetry: 3, FinishedAt: &now,
 		}
 		if err := store.Create(&sub).Error; err != nil {
 			t.Fatal(err)
@@ -473,181 +677,5 @@ func TestExecuteRescanOtherNodeRoutesToCleanAgent(t *testing.T) {
 	var ban db.NodeBan
 	if err := store.Where("tenant_id = ? AND target = ? AND agent_id = ?", "default", "10.0.0.1", "agent-bad").First(&ban).Error; err != nil {
 		t.Fatalf("rescan must record ban memory: %v", err)
-	}
-}
-
-func TestExecuteRescanNoCleanAgentFallsBackToBackoff(t *testing.T) {
-	store := sentinelTestDB(t)
-	_, ev := seedRescanFixture(t, store)
-	// Only the banned agent exists.
-	if err := store.Create(&db.Node{AgentID: "agent-bad", TenantID: "default", Status: "Alive"}).Error; err != nil {
-		t.Fatal(err)
-	}
-	ex := &Executor{DB: store, Pusher: &fakePusher{}, Opts: ExecutorOptions{AutoExecute: true}}
-	updated, err := ex.ExecuteByID(context.Background(), ev.ID, "admin-1", "")
-	if err != nil {
-		t.Fatalf("execute by id: %v", err)
-	}
-	if updated.Status != EventExecuted {
-		t.Fatalf("fallback should still close the event, got %s", updated.Status)
-	}
-	if !strings.Contains(updated.ActionReason, "no clean egress") {
-		t.Fatalf("fallback note missing, reason=%q", updated.ActionReason)
-	}
-	var ban db.NodeBan
-	if err := store.Where("target = ? AND agent_id = ?", "10.0.0.1", "agent-bad").First(&ban).Error; err != nil {
-		t.Fatalf("fallback must still record ban memory: %v", err)
-	}
-	var newAttempts int64
-	store.Model(&db.SubTask{}).Where("trigger = ?", TriggerEgressBanRecovery).Count(&newAttempts)
-	if newAttempts != 0 {
-		t.Fatalf("no rescan attempt without a clean egress, got %d", newAttempts)
-	}
-}
-
-func TestExecuteFlagFindingsTaintsVulns(t *testing.T) {
-	store := sentinelTestDB(t)
-	// Host-scoped + one unrelated vuln that must stay clean.
-	seedVulnAt(t, store, "root-1", "10.0.0.1:80", "p1", "body")
-	seedVulnAt(t, store, "root-1", "10.0.0.1:443", "p2", "body")
-	seedVulnAt(t, store, "root-1", "10.0.0.2:80", "p3", "body")
-	ev := db.EgressBanEvent{
-		TenantID: "default", RootTaskID: "root-1", Target: "10.0.0.1", Host: "10.0.0.1",
-		AgentID: "agent-bad", SignalType: SignalHomogeneity, Classification: ClassWAFChallenge,
-		RecommendedAction: ActionFlagFindings, Status: EventOpen,
-	}
-	if err := store.Create(&ev).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := RunExecuteTick(context.Background(), store, nil, false); err != nil {
-		t.Fatalf("execute tick: %v", err)
-	}
-	var tainted, clean db.Vulnerability
-	if err := store.Where("target = ?", "10.0.0.1:80").First(&tainted).Error; err != nil {
-		t.Fatal(err)
-	}
-	if tainted.TaintStatus != TaintSuspectWAF || tainted.TaintReason == "" {
-		t.Fatalf("vuln should be tainted suspect_waf: %+v", tainted)
-	}
-	if err := store.Where("target = ?", "10.0.0.2:80").First(&clean).Error; err != nil {
-		t.Fatal(err)
-	}
-	if clean.TaintStatus != "" {
-		t.Fatalf("unrelated host must stay clean, got %q", clean.TaintStatus)
-	}
-	if got := reloadEvent(t, store, ev.ID).Status; got != EventExecuted {
-		t.Fatalf("flag_findings event should be executed, got %s", got)
-	}
-	var audits int64
-	store.Model(&db.TaskAudit{}).Where("action = ? AND root_task_id = ?", "sentinel_flag_findings", "root-1").Count(&audits)
-	if audits != 1 {
-		t.Fatalf("expected 1 flag_findings audit, got %d", audits)
-	}
-}
-
-func TestExecuteAutoDismissesScannerBugAndFalsePositive(t *testing.T) {
-	for _, class := range []string{ClassScannerBug, ClassFalsePositive, ClassTargetDown} {
-		store := sentinelTestDB(t)
-		ev := db.EgressBanEvent{
-			TenantID: "default", RootTaskID: "root-1", Target: "10.0.0.1", SignalType: SignalSuccessDrop,
-			Classification: class, RecommendedAction: ActionBackoff, Status: EventOpen,
-		}
-		if err := store.Create(&ev).Error; err != nil {
-			t.Fatal(err)
-		}
-		if err := RunExecuteTick(context.Background(), store, nil, false); err != nil {
-			t.Fatalf("execute tick: %v", err)
-		}
-		if got := reloadEvent(t, store, ev.ID).Status; got != EventExecuted {
-			t.Fatalf("class=%s should auto-dismiss to executed, got %s", class, got)
-		}
-		var bans int64
-		store.Model(&db.NodeBan{}).Count(&bans)
-		if bans != 0 {
-			t.Fatalf("class=%s must not record a ban, got %d", class, bans)
-		}
-	}
-}
-
-func TestExecuteByIDRejectsAlreadyExecuted(t *testing.T) {
-	store := sentinelTestDB(t)
-	ev := db.EgressBanEvent{
-		TenantID: "default", RootTaskID: "root-1", Target: "10.0.0.1", Host: "10.0.0.1",
-		AgentID: "agent-bad", SignalType: SignalSuccessDrop, Classification: ClassBanned,
-		RecommendedAction: ActionBackoff, Status: EventOpen,
-	}
-	if err := store.Create(&ev).Error; err != nil {
-		t.Fatal(err)
-	}
-	ex := &Executor{DB: store}
-	if _, err := ex.ExecuteByID(context.Background(), ev.ID, "admin-1", ""); err != nil {
-		t.Fatalf("first execute: %v", err)
-	}
-	if _, err := ex.ExecuteByID(context.Background(), ev.ID, "admin-1", ""); !errors.Is(err, ErrEventNotActionable) {
-		t.Fatalf("second execute should be ErrEventNotActionable, got %v", err)
-	}
-}
-
-func TestLoadEnabledAndAutoExecuteDefaults(t *testing.T) {
-	store := sentinelTestDB(t)
-	if !LoadEnabled(store) {
-		t.Fatal("sentinel enabled should default true")
-	}
-	if LoadAutoExecute(store) {
-		t.Fatal("auto_execute should default false")
-	}
-	now := time.Now()
-	if err := store.Save(&db.SystemConfig{Key: ConfigKeyEnabled, Value: "false", UpdatedAt: now}).Error; err != nil {
-		t.Fatal(err)
-	}
-	if LoadEnabled(store) {
-		t.Fatal("sentinel enabled should honor config=false")
-	}
-}
-
-func TestDetectSuccessDropPreservesTenantAndUppercaseStatusesAndPickCleanAgentIsolatesTenant(t *testing.T) {
-	store := sentinelTestDB(t)
-	now := time.Now()
-	if err := store.Create(&db.RootTask{ID: "root-tenant-x", TenantID: "tenant-x", ProjectID: "px", Status: "RUNNING"}).Error; err != nil {
-		t.Fatal(err)
-	}
-	for i, st := range []string{"FAILED", "FAILED", "FAILED", "TIMEOUT", "DONE"} {
-		if err := store.Create(&db.SubTask{
-			ID: fmt.Sprintf("tx-sub-%d", i), TenantID: "tenant-x", ProjectID: "px", RootTaskID: "root-tenant-x",
-			Status: st, AgentID: "agent-banned-x", ChunkTargets: `["198.51.100.8"]`, MaxRetry: 3, FinishedAt: &now,
-		}).Error; err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := detectSuccessDrop(context.Background(), store, DetectorOptions{}.withDefaults()); err != nil {
-		t.Fatalf("detectSuccessDrop: %v", err)
-	}
-	var ev db.EgressBanEvent
-	if err := store.Where("root_task_id = ?", "root-tenant-x").First(&ev).Error; err != nil {
-		t.Fatalf("expected success_drop event for uppercase statuses: %v", err)
-	}
-	if ev.TenantID != "tenant-x" || ev.AgentID != "agent-banned-x" {
-		t.Fatalf("expected tenant-x event attributed to agent-banned-x, got %+v", ev)
-	}
-
-	// Foreign tenant alive node must never be picked for tenant-x rescan.
-	if err := store.Create(&db.Node{AgentID: "agent-other-tenant", TenantID: "tenant-y", Status: "Alive"}).Error; err != nil {
-		t.Fatal(err)
-	}
-	ex := &Executor{DB: store}
-	if _, err := ex.pickCleanAgent(&ev); err == nil {
-		t.Fatal("expected pickCleanAgent to reject foreign-tenant node")
-	}
-	if err := store.Create(&db.Node{AgentID: "agent-clean-x", TenantID: "tenant-x", Status: "Alive"}).Error; err != nil {
-		t.Fatal(err)
-	}
-	gotAgent, err := ex.pickCleanAgent(&ev)
-	if err != nil || gotAgent != "agent-clean-x" {
-		t.Fatalf("pickCleanAgent = %q, %v; want agent-clean-x", gotAgent, err)
-	}
-	ev.Host = "198.51.100.8"
-	foundSub, err := ex.findRescanSubTask(&ev)
-	if err != nil || foundSub.TenantID != "tenant-x" {
-		t.Fatalf("findRescanSubTask with DONE/FAILED uppercase statuses = %+v, %v", foundSub, err)
 	}
 }

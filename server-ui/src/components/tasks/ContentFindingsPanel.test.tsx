@@ -39,6 +39,8 @@ describe('ContentFindingsPanel', () => {
                 AIConfidence: 0.9,
                 AIReason: '同主机不同端口的站点，值得收录',
                 AssetPromoted: true,
+                ScanStatus: 'queued',
+                ScanTaskID: 'crawl-candidate-1-attempt-1',
                 CreatedAt: '2026-10-09T00:00:00Z',
                 UpdatedAt: '2026-10-09T00:00:00Z',
             },
@@ -94,6 +96,8 @@ describe('ContentFindingsPanel', () => {
         expect(await screen.findByText('https://example.com:8080/admin')).toBeInTheDocument();
         expect(screen.getByText('已确认')).toBeInTheDocument();
         expect(screen.getByText('已入库')).toBeInTheDocument();
+        expect(screen.getByText('已追加扫描')).toBeInTheDocument();
+        expect(screen.getByText('crawl-candidate-1-attempt-1')).toBeInTheDocument();
     });
 
     it('does not fetch anything until the panel becomes active', () => {

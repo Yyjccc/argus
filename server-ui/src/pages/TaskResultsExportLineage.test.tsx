@@ -12,6 +12,7 @@ const apiMocks = vi.hoisted(() => ({
     getAssetFacets: vi.fn(),
     getFingerprints: vi.fn(),
     getFingerprintGroups: vi.fn(),
+    getFingerprintGroupTargets: vi.fn(),
     getAssetLineage: vi.fn(),
     listCrawlSiteCandidates: vi.fn(),
     listSensitiveFindings: vi.fn(),
@@ -159,11 +160,13 @@ describe('TaskResults export, drilldown, lineage, and credentials', () => {
             {
                 ProductName: 'nginx',
                 TargetCount: 1,
-                Targets: [{ Target: 'https://a.example', RuleName: 'rule-a' }],
+                DistinctTargetCount: 1,
                 FirstSeen: '2026-07-05T00:00:00Z',
                 LastSeen: '2026-07-05T00:01:00Z',
             },
         ], 1, 1));
+
+        apiMocks.getFingerprintGroupTargets.mockResolvedValue(paged([{ ID: 3, Target: 'https://a.example', RuleName: 'rule-a' }], 1, 1));
 
         const user = userEvent.setup();
         render(
@@ -179,6 +182,7 @@ describe('TaskResults export, drilldown, lineage, and credentials', () => {
         expect(await screen.findByText('nginx')).toBeInTheDocument();
         expect(screen.getByRole('tab', { name: /指纹 \(1\)/ })).toHaveAttribute('aria-selected', 'true');
 
+        await user.click(screen.getByRole('button', { name: '展开查看' }));
         await user.click(await screen.findByText('看资产'));
 
         await waitFor(() => {
