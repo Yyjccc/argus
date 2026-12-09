@@ -13,18 +13,18 @@ import (
 type WorkerOptions struct {
 	Client       ai.ChatClient // nil → HTTPClient (real LLM)
 	Pusher       TaskPusher    // nil → rescan left Pending for the reconciler
-	Interval     time.Duration // default 30s
-	InitialDelay time.Duration // default 15s (let results settle after startup)
+	Interval     time.Duration // default 10s
+	InitialDelay time.Duration // default 5s (let results settle after startup)
 	DecideBatch  int           // default 10
 	Detector     DetectorOptions
 }
 
 func (o WorkerOptions) withDefaults() WorkerOptions {
 	if o.Interval <= 0 {
-		o.Interval = 30 * time.Second
+		o.Interval = 10 * time.Second
 	}
 	if o.InitialDelay <= 0 {
-		o.InitialDelay = 15 * time.Second
+		o.InitialDelay = 5 * time.Second
 	}
 	if o.DecideBatch <= 0 {
 		o.DecideBatch = 10

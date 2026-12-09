@@ -12,6 +12,8 @@ const apiMocks = vi.hoisted(() => ({
     getAssetFacets: vi.fn(),
     getFingerprints: vi.fn(),
     getFingerprintGroups: vi.fn(),
+    getFingerprintGroupTargets: vi.fn(),
+    getFingerprintTargetEvidence: vi.fn(),
     getAssetLineage: vi.fn(),
     listCrawlSiteCandidates: vi.fn(),
     listSensitiveFindings: vi.fn(),
@@ -69,6 +71,8 @@ describe('TaskResults', () => {
         apiMocks.getAssets.mockResolvedValue(paged([], 0, 1));
         apiMocks.getFingerprints.mockResolvedValue(paged([], 0, 1));
         apiMocks.getFingerprintGroups.mockResolvedValue(paged([], 0, 1));
+        apiMocks.getFingerprintGroupTargets.mockResolvedValue(paged([], 0, 1));
+        apiMocks.getFingerprintTargetEvidence.mockResolvedValue({ ID: 0, Evidence: '' });
         apiMocks.getAssetLineage.mockResolvedValue({ nodes: [] });
         apiMocks.getVulnFacets.mockResolvedValue({ plugins: [], statuses: [], ai_statuses: [], hosts: [], ports: [] });
         apiMocks.getAssetFacets.mockResolvedValue({ services: [], fingerprints: [] });
@@ -176,21 +180,22 @@ describe('TaskResults', () => {
         expect(screen.queryAllByText('当前页 Info: 1')).toHaveLength(0);
     });
 
-    it('groups fingerprint results by product and shows all matched urls', async () => {
+    it('groups fingerprint results by product and loads matched urls on expand', async () => {
         apiMocks.getFingerprintGroups.mockResolvedValue(paged([
             {
                 ProductName: 'nginx',
                 TargetCount: 2,
+                DistinctTargetCount: 2,
                 Sources: ['passive'],
                 SourceLabels: ['被动命中'],
-                Targets: [
-                    { Target: 'https://a.example', RuleName: 'rule-a', Source: 'passive', SourceLabel: '被动命中' },
-                    { Target: 'https://b.example', RuleName: 'rule-b', Source: 'passive', SourceLabel: '被动命中' },
-                ],
                 FirstSeen: '2026-07-05T00:00:00Z',
                 LastSeen: '2026-07-05T00:01:00Z',
             },
         ], 1, 1));
+        apiMocks.getFingerprintGroupTargets.mockResolvedValue(paged([
+            { ID: 1, Target: 'https://a.example', RuleName: 'rule-a', Source: 'passive', SourceLabel: '被动命中' },
+            { ID: 2, Target: 'https://b.example', RuleName: 'rule-b', Source: 'passive', SourceLabel: '被动命中' },
+        ], 2, 1));
 
         const user = userEvent.setup();
         render(
@@ -216,8 +221,22 @@ describe('TaskResults', () => {
             });
         });
         expect(await screen.findByText('nginx')).toBeInTheDocument();
-        expect(screen.getByText('https://a.example')).toBeInTheDocument();
+        expect(screen.getByText('2 个目标')).toBeInTheDocument();
+        expect(screen.queryByText('https://a.example')).not.toBeInTheDocument();
+        expect(apiMocks.getFingerprintGroupTargets).not.toHaveBeenCalled();
+
+        await user.click(screen.getByRole('button', { name: '展开查看' }));
+        expect(await screen.findByText('https://a.example')).toBeInTheDocument();
         expect(screen.getByText('https://b.example')).toBeInTheDocument();
+        expect(apiMocks.getFingerprintGroupTargets).toHaveBeenCalledWith({
+            taskId: 'task-1',
+            projectId: 'project-1',
+            productName: 'nginx',
+            page: 1,
+            pageSize: 20,
+            search: undefined,
+            source: undefined,
+        });
     });
 
     it('queries fingerprints and marks directory-scan active fingerprints', async () => {
@@ -227,19 +246,21 @@ describe('TaskResults', () => {
             {
                 ProductName: 'Jenkins',
                 TargetCount: 1,
+                DistinctTargetCount: 1,
                 Sources: ['directory'],
                 SourceLabels: ['主动路径'],
-                Targets: [{
-                    Target: 'https://jenkins.example:443',
-                    MatchedURL: 'https://jenkins.example/jenkins/login',
-                    RuleName: 'Active-Finger',
-                    Source: 'directory',
-                    SourceLabel: '主动路径',
-                }],
                 FirstSeen: '2026-07-05T00:00:00Z',
                 LastSeen: '2026-07-05T00:00:00Z',
             },
         ], 1, 1));
+        apiMocks.getFingerprintGroupTargets.mockResolvedValue(paged([{
+            ID: 9,
+            Target: 'https://jenkins.example:443',
+            MatchedURL: 'https://jenkins.example/jenkins/login',
+            RuleName: 'Active-Finger',
+            Source: 'directory',
+            SourceLabel: '主动路径',
+        }], 1, 1));
 
         const user = userEvent.setup();
         render(
@@ -254,7 +275,8 @@ describe('TaskResults', () => {
 
         expect(await screen.findByText('Jenkins')).toBeInTheDocument();
         expect(screen.getAllByText('主动路径').length).toBeGreaterThan(0);
-        expect(screen.getByText('https://jenkins.example/jenkins/login')).toBeInTheDocument();
+        await user.click(screen.getByRole('button', { name: '展开查看' }));
+        expect(await screen.findByText('https://jenkins.example/jenkins/login')).toBeInTheDocument();
 
         await user.type(screen.getByPlaceholderText('搜索产品名称或 URL'), 'jenkins');
         await user.keyboard('{Enter}');
@@ -381,4 +403,45 @@ describe('TaskResults', () => {
         expect(await screen.findByText('Apache-Tomcat')).toBeInTheDocument();
         expect(screen.getByRole('tab', { name: /指纹 \(1\)/ })).toHaveAttribute('aria-selected', 'true');
     });
+    it('shows a visible 信息 tab for info-severity findings and keeps 漏洞 on !info', async () => {
+        apiMocks.getVulns.mockImplementation(({ page, severity }: { page: number; severity?: string }) => {
+            if (severity === 'info') {
+                return paged([
+                    { ID: 101, TenantID: 'default', TaskID: 'task-1', Target: 'https://info.example', Plugin: 'info-plugin', Severity: 'info', CreatedAt: '2026-07-05T00:00:00Z' },
+                ], 395, page);
+            }
+            return paged([
+                { ID: 1, TenantID: 'default', TaskID: 'task-1', Target: 'https://high.example', Plugin: 'poc-high', Severity: 'high', CreatedAt: '2026-07-05T00:00:00Z' },
+            ], 11, page);
+        });
+
+        const user = userEvent.setup();
+        render(
+            <MemoryRouter initialEntries={['/tasks/task-1/results']}>
+                <App>
+                    <Routes>
+                        <Route path="/tasks/:taskId/results" element={<TaskResults />} />
+                    </Routes>
+                </App>
+            </MemoryRouter>,
+        );
+
+        expect(await screen.findByRole('tab', { name: /漏洞 \(11\)/ })).toHaveAttribute('aria-selected', 'true');
+        expect(screen.getByRole('tab', { name: /信息 \(395\)/ })).toHaveAttribute('aria-selected', 'false');
+        expect(screen.getByText('poc-high')).toBeInTheDocument();
+        expect(screen.queryByText('info-plugin')).not.toBeInTheDocument();
+
+        await user.click(screen.getByRole('tab', { name: /信息 \(395\)/ }));
+        expect(await screen.findByText('info-plugin')).toBeInTheDocument();
+        expect(screen.getByRole('tab', { name: /信息 \(395\)/ })).toHaveAttribute('aria-selected', 'true');
+        await waitFor(() => {
+            expect(apiMocks.getVulns).toHaveBeenCalledWith(expect.objectContaining({
+                taskId: 'task-1',
+                projectId: 'project-1',
+                severity: 'info',
+            }));
+        });
+        expect(screen.queryByText('poc-high')).not.toBeInTheDocument();
+    });
+
 });

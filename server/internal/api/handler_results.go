@@ -97,7 +97,7 @@ func parseCSVPorts(raw string) []int {
 // column 只能由调用点硬编码传入，不得取自用户输入，无注入面。
 func applyCSVResultFilter(query *gorm.DB, column, raw string, lower bool) *gorm.DB {
 	var include, exclude []string
-	for _, part := range strings.Split(raw, ",") {
+	for _, part := range splitResultFilterValues(raw) {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			continue
@@ -110,9 +110,9 @@ func applyCSVResultFilter(query *gorm.DB, column, raw string, lower bool) *gorm.
 		}
 		include = append(include, part)
 	}
-	col := column
+	col := "TRIM(COALESCE(" + column + ", ''))"
 	if lower {
-		col = "LOWER(" + column + ")"
+		col = "LOWER(" + col + ")"
 		for i := range include {
 			include[i] = strings.ToLower(include[i])
 		}
@@ -129,6 +129,25 @@ func applyCSVResultFilter(query *gorm.DB, column, raw string, lower bool) *gorm.
 	return query
 }
 
+func splitResultFilterValues(raw string) []string {
+	var out []string
+	var b strings.Builder
+	inQuotes := false
+	for _, r := range raw {
+		switch {
+		case r == '"':
+			inQuotes = !inQuotes
+		case r == ',' && !inQuotes:
+			out = append(out, b.String())
+			b.Reset()
+		default:
+			b.WriteRune(r)
+		}
+	}
+	out = append(out, b.String())
+	return out
+}
+
 // applyAssetFingerprintFilter 按指纹产品名过滤资产。raw 形如 "Apache,!Nginx"：
 // 普通项为「资产关联了这些产品」，"!" 前缀项为「排除关联了这些产品的资产」。
 // 资产↔指纹的权威关联在 Go 端按 endpointIdentity(host|port)+key 扩展计算
@@ -139,7 +158,7 @@ func applyCSVResultFilter(query *gorm.DB, column, raw string, lower bool) *gorm.
 // 外表列必须限定 assets. 前缀，避免与子查询里的 target 列歧义。
 func applyAssetFingerprintFilter(c *gin.Context, query *gorm.DB, raw string) *gorm.DB {
 	var include, exclude []string
-	for _, part := range strings.Split(raw, ",") {
+	for _, part := range splitResultFilterValues(raw) {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			continue
@@ -318,7 +337,7 @@ func getAssets(c *gin.Context) {
 		query = applyAssetSearch(query, search)
 	}
 	query = applyCSVResultFilter(query, "service", c.Query("service"), false)
-	query = applyCSVResultFilter(query, "title", c.Query("title"), false)
+	query = applyCSVResultFilter(query, "title", c.Query("title"), true)
 	query = applyAssetFingerprintFilter(c, query, c.Query("fingerprint"))
 	stats, err := collectAssetResultStats(query)
 	if err != nil {
@@ -405,24 +424,38 @@ func applyFingerprintResultFilters(query *gorm.DB, search, source string) *gorm.
 }
 
 type fingerprintGroupTarget struct {
+	ID          uint
 	Target      string
 	MatchedURL  string
 	RuleName    string
 	Source      string
 	SourceLabel string
-	Evidence    string
+	Evidence    string `json:",omitempty"`
+	HasEvidence bool
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }
 
 type fingerprintGroup struct {
-	ProductName  string
-	TargetCount  int64
-	Targets      []fingerprintGroupTarget
-	Sources      []string
-	SourceLabels []string
-	FirstSeen    time.Time
-	LastSeen     time.Time
+	ProductName         string
+	TargetCount         int64
+	DistinctTargetCount int64
+	Targets             []fingerprintGroupTarget `json:",omitempty"`
+	Sources             []string
+	SourceLabels        []string
+	FirstSeen           time.Time
+	LastSeen            time.Time
+}
+
+// fingerprintSourceSelectSQL classifies a hit's source in SQL so group
+// metadata can be aggregated without shipping evidence blobs to the API.
+func fingerprintSourceSelectSQL() string {
+	return `CASE
+		WHEN LOWER(COALESCE(rule_name, '')) = 'dir-fallback' OR LOWER(COALESCE(evidence, '')) LIKE '%[dir-fallback]%' THEN 'fallback'
+		WHEN LOWER(COALESCE(rule_name, '')) = 'behavior-probe' OR LOWER(COALESCE(evidence, '')) LIKE '%[behavior-probe:%' THEN 'behavior'
+		WHEN LOWER(COALESCE(rule_name, '')) = 'active-finger' OR LOWER(COALESCE(evidence, '')) LIKE '%"type":"active-finger"%' OR LOWER(COALESCE(evidence, '')) LIKE '%"type": "active-finger"%' THEN 'directory'
+		ELSE 'passive'
+	END`
 }
 
 func getFingerprintGroups(c *gin.Context, query *gorm.DB) {
@@ -441,12 +474,13 @@ func getFingerprintGroups(c *gin.Context, query *gorm.DB) {
 	}
 
 	type groupRow struct {
-		ProductName string
-		TargetCount int64
+		ProductName         string
+		TargetCount         int64
+		DistinctTargetCount int64
 	}
 	rows := make([]groupRow, 0)
 	if err := query.Session(&gorm.Session{}).
-		Select("product_name, COUNT(*) as target_count").
+		Select("product_name, COUNT(*) as target_count, COUNT(DISTINCT target) as distinct_target_count").
 		Group("product_name").
 		Order("target_count DESC, product_name ASC").
 		Limit(pageSize).
@@ -457,60 +491,143 @@ func getFingerprintGroups(c *gin.Context, query *gorm.DB) {
 	}
 
 	productNames := make([]string, 0, len(rows))
-	groupIndexByProduct := make(map[string]int, len(rows))
 	groups := make([]fingerprintGroup, 0, len(rows))
 	for _, row := range rows {
-		group := fingerprintGroup{
-			ProductName: row.ProductName,
-			TargetCount: row.TargetCount,
-			Targets:     make([]fingerprintGroupTarget, 0, int(row.TargetCount)),
-		}
-		groups = append(groups, group)
-		groupIndexByProduct[row.ProductName] = len(groups) - 1
+		groups = append(groups, fingerprintGroup{
+			ProductName:         row.ProductName,
+			TargetCount:         row.TargetCount,
+			DistinctTargetCount: row.DistinctTargetCount,
+		})
 		productNames = append(productNames, row.ProductName)
 	}
 
 	if len(productNames) > 0 {
-		hits := make([]db.FingerprintHit, 0)
+		type sourceRow struct {
+			ProductName string
+			Source      string
+		}
+		sourceExpr := fingerprintSourceSelectSQL()
+		sourceRows := make([]sourceRow, 0)
 		if err := query.Session(&gorm.Session{}).
+			Select("product_name, "+sourceExpr+" AS source").
 			Where("product_name IN ?", productNames).
-			Order("product_name ASC, target ASC, created_at ASC").
-			Find(&hits).Error; err != nil {
+			Group("product_name, " + sourceExpr).
+			Scan(&sourceRows).Error; err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		for _, hit := range hits {
-			groupIndex, ok := groupIndexByProduct[hit.ProductName]
+		sourcesByProduct := make(map[string][]string, len(productNames))
+		for _, row := range sourceRows {
+			sourcesByProduct[row.ProductName] = append(sourcesByProduct[row.ProductName], row.Source)
+		}
+		for i := range groups {
+			groups[i].Sources = db.UniqueFingerprintSources(sourcesByProduct[groups[i].ProductName])
+			groups[i].SourceLabels = db.FingerprintSourceLabels(groups[i].Sources)
+		}
+
+		// Load first/last seen from ordinary timestamp columns so SQLite tests
+		// and Postgres both scan cleanly. Evidence is not selected.
+		type timeRow struct {
+			ProductName string
+			CreatedAt   time.Time
+			UpdatedAt   time.Time
+		}
+		timeRows := make([]timeRow, 0)
+		if err := query.Session(&gorm.Session{}).
+			Model(&db.FingerprintHit{}).
+			Select("product_name, created_at, updated_at").
+			Where("product_name IN ?", productNames).
+			Find(&timeRows).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		groupIndexByProduct := make(map[string]int, len(groups))
+		for i, group := range groups {
+			groupIndexByProduct[group.ProductName] = i
+		}
+		for _, row := range timeRows {
+			idx, ok := groupIndexByProduct[row.ProductName]
 			if !ok {
 				continue
 			}
-			group := &groups[groupIndex]
-			source := db.ClassifyFingerprintSource(hit.RuleName, hit.Evidence)
-			group.Targets = append(group.Targets, fingerprintGroupTarget{
-				Target:      hit.Target,
-				MatchedURL:  db.FingerprintMatchedURL(hit.Target, hit.Evidence),
-				RuleName:    hit.RuleName,
-				Source:      source,
-				SourceLabel: db.FingerprintSourceLabel(source),
-				Evidence:    hit.Evidence,
-				CreatedAt:   hit.CreatedAt,
-				UpdatedAt:   hit.UpdatedAt,
-			})
-			group.Sources = append(group.Sources, source)
-			if group.FirstSeen.IsZero() || hit.CreatedAt.Before(group.FirstSeen) {
-				group.FirstSeen = hit.CreatedAt
+			group := &groups[idx]
+			if group.FirstSeen.IsZero() || row.CreatedAt.Before(group.FirstSeen) {
+				group.FirstSeen = row.CreatedAt
 			}
-			if group.LastSeen.IsZero() || hit.UpdatedAt.After(group.LastSeen) {
-				group.LastSeen = hit.UpdatedAt
+			if group.LastSeen.IsZero() || row.UpdatedAt.After(group.LastSeen) {
+				group.LastSeen = row.UpdatedAt
 			}
-		}
-		for i := range groups {
-			groups[i].Sources = db.UniqueFingerprintSources(groups[i].Sources)
-			groups[i].SourceLabels = db.FingerprintSourceLabels(groups[i].Sources)
 		}
 	}
 
 	c.JSON(http.StatusOK, pagedResponseWithStats(groups, total, page, pageSize, "", fingerprintGroupStats(query)))
+}
+
+func buildFingerprintGroupTarget(hit db.FingerprintHit, includeEvidence bool) fingerprintGroupTarget {
+	source := db.ClassifyFingerprintSource(hit.RuleName, hit.Evidence)
+	item := fingerprintGroupTarget{
+		ID:          hit.ID,
+		Target:      hit.Target,
+		MatchedURL:  db.FingerprintMatchedURL(hit.Target, hit.Evidence),
+		RuleName:    hit.RuleName,
+		Source:      source,
+		SourceLabel: db.FingerprintSourceLabel(source),
+		HasEvidence: strings.TrimSpace(hit.Evidence) != "",
+		CreatedAt:   hit.CreatedAt,
+		UpdatedAt:   hit.UpdatedAt,
+	}
+	if includeEvidence {
+		item.Evidence = hit.Evidence
+	}
+	return item
+}
+
+func getFingerprintGroupTargets(c *gin.Context) {
+	productName := strings.TrimSpace(c.Query("product_name"))
+	if productName == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "product_name is required"})
+		return
+	}
+	includeEvidence := parseBoolQuery(c.Query("include_evidence"))
+	query := fingerprintResultQuery(c).Where("product_name = ?", productName)
+	page, pageSize := parsePagination(c, 20, 200)
+
+	var total int64
+	if err := query.Session(&gorm.Session{}).Model(&db.FingerprintHit{}).Count(&total).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	hits := make([]db.FingerprintHit, 0)
+	if err := query.Session(&gorm.Session{}).
+		Order("target ASC, created_at ASC").
+		Limit(pageSize).
+		Offset((page - 1) * pageSize).
+		Find(&hits).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	targets := make([]fingerprintGroupTarget, 0, len(hits))
+	for _, hit := range hits {
+		targets = append(targets, buildFingerprintGroupTarget(hit, includeEvidence))
+	}
+	c.JSON(http.StatusOK, pagedResponse(targets, total, page, pageSize, ""))
+}
+
+func getFingerprintTargetEvidence(c *gin.Context) {
+	id := strings.TrimSpace(c.Param("id"))
+	if id == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "id is required"})
+		return
+	}
+	query := fingerprintResultQuery(c)
+	var hit db.FingerprintHit
+	if err := query.Session(&gorm.Session{}).Where("id = ?", id).First(&hit).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "fingerprint not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ID": hit.ID, "Evidence": hit.Evidence})
 }
 
 // fingerprintGroupStats aggregates hit counts over the same scoped (and
@@ -565,6 +682,11 @@ func paginateResultQuery(c *gin.Context, query *gorm.DB, model interface{}, dest
 	if err := query.Session(&gorm.Session{}).Model(model).Count(&total).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return page, pageSize, 0, false
+	}
+	if total == 0 {
+		page = 1
+	} else if lastPage := int((total + int64(pageSize) - 1) / int64(pageSize)); page > lastPage {
+		page = lastPage
 	}
 	if err := query.Session(&gorm.Session{}).Limit(pageSize).Offset((page - 1) * pageSize).Find(dest).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"compress/gzip"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/TokEat/argus/server/internal/db"
+	"github.com/TokEat/argus/server/internal/scanworkbook"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -210,18 +212,19 @@ type projectDataEntityCounts struct {
 }
 
 type projectDataImportResult struct {
-	ProjectID string                            `json:"project_id"`
-	Mode      string                            `json:"mode"`
+	ProjectID string                             `json:"project_id"`
+	TaskID    string                             `json:"task_id,omitempty"`
+	Mode      string                             `json:"mode"`
 	Counts    map[string]projectDataEntityCounts `json:"counts"`
 }
 
 // entityImportPlan 描述一类实体的导入策略：重定租户/项目、自然去重键、upsert。
 type entityImportPlan[T any] struct {
-	rescope  func(row T, tenantID, projectID string) T
-	keyOf    func(row T) string
-	columns  []string // 自然去重键列（count existing 用）
-	valsOf   func(row T) []interface{}
-	upsert   func(tx *gorm.DB, rows []T) error
+	rescope func(row T, tenantID, projectID string) T
+	keyOf   func(row T) string
+	columns []string // 自然去重键列（count existing 用）
+	valsOf  func(row T) []interface{}
+	upsert  func(tx *gorm.DB, rows []T) error
 }
 
 func importProjectData(c *gin.Context) {
@@ -265,6 +268,7 @@ func importProjectData(c *gin.Context) {
 	}
 
 	var dec *json.Decoder
+	var xlsxPayload []byte
 	for {
 		part, err := mr.NextPart()
 		if errors.Is(err, io.EOF) {
@@ -278,17 +282,58 @@ func importProjectData(c *gin.Context) {
 			_ = part.Close()
 			continue
 		}
-		gzr, err := gzip.NewReader(part)
-		if err != nil {
+		head := make([]byte, 2)
+		n, readErr := io.ReadFull(part, head)
+		if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
 			_ = part.Close()
-			c.JSON(http.StatusBadRequest, gin.H{"error": "file is not a valid gzip archive"})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "read upload failed: " + readErr.Error()})
 			return
 		}
-		dec = json.NewDecoder(gzr)
+		reader := io.MultiReader(bytes.NewReader(head[:n]), part)
+		switch {
+		case scanworkbook.LooksLikeGzip(head[:n]):
+			gzr, err := gzip.NewReader(reader)
+			if err != nil {
+				_ = part.Close()
+				c.JSON(http.StatusBadRequest, gin.H{"error": "file is not a valid gzip archive"})
+				return
+			}
+			dec = json.NewDecoder(gzr)
+		case scanworkbook.LooksLikeXLSX(head[:n]):
+			data, err := io.ReadAll(reader)
+			_ = part.Close()
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "read upload failed: " + err.Error()})
+				return
+			}
+			xlsxPayload = data
+		default:
+			_ = part.Close()
+			c.JSON(http.StatusBadRequest, gin.H{"error": "file must be a .argus.json.gz package or a scan-result .xlsx workbook"})
+			return
+		}
 		break
 	}
-	if dec == nil {
+	if dec == nil && xlsxPayload == nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": `multipart field "file" is required`})
+		return
+	}
+	if xlsxPayload != nil {
+		if err := importScanWorkbook(c, xlsxPayload, tenantID, &targetProjectID, &result); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		if result.ProjectID == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid workbook: missing project metadata"})
+			return
+		}
+		recordProjectDataAudit(c, db.Project{ID: result.ProjectID, TenantID: tenantID}, "project_data_import", map[string]interface{}{
+			"mode":    mode,
+			"format":  "xlsx",
+			"task_id": result.TaskID,
+			"counts":  result.Counts,
+		})
+		c.JSON(http.StatusOK, result)
 		return
 	}
 

@@ -16,18 +16,27 @@ import (
 	"github.com/TokEat/argus/scanner/utils"
 	"github.com/TokEat/argus/shared/proto/go/scanplan"
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/httpx/runner"
 )
 
 func (p *Pipeline) runHTTPProbe(ctx *ScanContext, cfg *Config, urls []string, webRuntime *web.Runtime) error {
-	session := newHTTPProbeSession(pipelineHTTPProbeContext(ctx), cfg.WebTimeout, pipelineHTTPURLVisits(ctx))
+	parent := pipelineHTTPProbeContext(ctx)
+	session := newHTTPProbeSession(parent, cfg.WebTimeout, pipelineHTTPURLVisits(ctx))
 	if session == nil {
 		return errors.New("http probe session factory returned nil")
 	}
 	defer session.Close()
 
-	session.CallHTTPx(urls, webRuntime.URLCallback, cfg.HTTPProxy, cfg.WebThreads)
-	if err := p.probeRedirectLocations(ctx, cfg, webRuntime, session); err != nil {
+	results := httpProbeResults{
+		emit:      webRuntime.URLCallback,
+		responses: make(map[httpProbeEndpoint]struct{}),
+	}
+	session.CallHTTPx(urls, results.observe, cfg.HTTPProxy, cfg.WebThreads)
+	if err := p.probeRedirectLocations(ctx, cfg, webRuntime, session, results.observe); err != nil {
 		return err
+	}
+	if parent.Err() == nil {
+		results.flush()
 	}
 	return session.Err()
 }
@@ -75,7 +84,7 @@ func completeHTTPDependentPhase(ctx *ScanContext, phase string, httpProbeComplet
 	emitPhase(ctx, phase, "skipped", "upstream HTTP probe incomplete")
 }
 
-func (p *Pipeline) probeRedirectLocations(ctx *ScanContext, cfg *Config, webRuntime *web.Runtime, session httpProbeSession) error {
+func (p *Pipeline) probeRedirectLocations(ctx *ScanContext, cfg *Config, webRuntime *web.Runtime, session httpProbeSession, onResult func(runner.Result)) error {
 	const maxRedirectLocationPasses = 4
 
 	for pass := 0; pass < maxRedirectLocationPasses; pass++ {
@@ -89,7 +98,7 @@ func (p *Pipeline) probeRedirectLocations(ctx *ScanContext, cfg *Config, webRunt
 		}
 
 		gologger.AuditTimeLogger("[HTTPProbe] redirect pass=%d targets=%d follow_host_redirects=true", pass+1, len(redirectURLs))
-		session.CallHTTPxFollowHostRedirects(redirectURLs, webRuntime.URLCallback, cfg.HTTPProxy, cfg.WebThreads)
+		session.CallHTTPxFollowHostRedirects(redirectURLs, onResult, cfg.HTTPProxy, cfg.WebThreads)
 	}
 	return nil
 }

@@ -384,11 +384,8 @@ func TestGetFingerprintsCanGroupByProductWithAllTargets(t *testing.T) {
 	if resp.Total != 2 || resp.Page != 1 || resp.PageSize != 1 || !resp.HasMore || len(resp.Items) != 1 {
 		t.Fatalf("unexpected grouped pagination metadata: %+v", resp)
 	}
-	if resp.Items[0].ProductName != "nginx" || resp.Items[0].TargetCount != 2 || len(resp.Items[0].Targets) != 2 {
-		t.Fatalf("expected nginx group with both targets, got %+v", resp.Items[0])
-	}
-	if resp.Items[0].Targets[0].Target != "https://a.example" || resp.Items[0].Targets[1].Target != "https://b.example" {
-		t.Fatalf("unexpected grouped targets: %+v", resp.Items[0].Targets)
+	if resp.Items[0].ProductName != "nginx" || resp.Items[0].TargetCount != 2 || len(resp.Items[0].Targets) != 0 {
+		t.Fatalf("expected nginx group metadata without embedded targets, got %+v", resp.Items[0])
 	}
 }
 
@@ -459,8 +456,8 @@ func TestGetFingerprintsGroupsSearchAndMarkDirectorySource(t *testing.T) {
 	if searchResp.Items[0].SourceLabels[0] != "主动路径" {
 		t.Fatalf("expected directory source label, got %+v", searchResp.Items[0].SourceLabels)
 	}
-	if searchResp.Items[0].Targets[0].MatchedURL != "https://jenkins.example/jenkins/login" || searchResp.Items[0].Targets[0].Source != db.FingerprintSourceDirectory {
-		t.Fatalf("expected directory target metadata, got %+v", searchResp.Items[0].Targets[0])
+	if len(searchResp.Items[0].Targets) != 0 {
+		t.Fatalf("expected group list to omit targets, got %+v", searchResp.Items[0].Targets)
 	}
 
 	ctx, recorder = newTenantContext(http.MethodGet, "/fingerprints?project_id=project-1&task_id=root-1&group_by=product&source=directory")

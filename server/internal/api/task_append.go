@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/TokEat/argus/server/internal/db"
+	"github.com/TokEat/argus/shared/proto/go/scanpolicy"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -214,7 +215,10 @@ func appendTargets(c *gin.Context) {
 		}
 
 		_, _, result.targetSummary = classifyTargets(result.newTargets, targetMode)
-		groups := groupAndBatchTargets(result.newTargets, targetMode)
+		userSelector := parseSelectorJSONString(configRevision.AgentSelector)
+		userRules := db.ParseSelectorRulesJSON(configRevision.AgentSelectorRules)
+		dispatchStrategy := scanpolicy.NormalizeDispatchStrategy(scanpolicy.DispatchStrategy(current.DispatchStrategy), scanpolicy.DefaultDispatchStrategy())
+		groups := groupAndBatchTargetsForDispatch(result.newTargets, targetMode, dispatchStrategy, dispatchFreeSlots(userRules))
 		result.profile.TotalTargets = len(result.newTargets)
 		result.profile.TotalBatches = len(groups)
 
@@ -226,8 +230,6 @@ func appendTargets(c *gin.Context) {
 			return err
 		}
 		baseSequence := maxSequence + 1
-		userSelector := parseSelectorJSONString(configRevision.AgentSelector)
-		userRules := db.ParseSelectorRulesJSON(configRevision.AgentSelectorRules)
 		ruleVersion := currentRuleVersion()
 		if strings.TrimSpace(ruleVersion) == "" {
 			ruleVersion = current.RuleVersion

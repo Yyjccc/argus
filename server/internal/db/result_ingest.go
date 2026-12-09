@@ -397,7 +397,7 @@ func AddResultAsync(taskID string, payloadType string, payloadJSON string) {
 	target := "unknown"
 	var p map[string]interface{}
 	var port int
-	var service, title, severity, plugin, source string
+	var service, title, severity, plugin, source, certSubject string
 
 	if err := json.Unmarshal([]byte(payloadJSON), &p); err == nil {
 		// 提取 target
@@ -477,6 +477,9 @@ func AddResultAsync(taskID string, payloadType string, payloadJSON string) {
 				if s, ok := web["status"].(string); ok && s != "" {
 					service = "http/" + s
 				}
+				if cert, ok := web["cert"].(string); ok {
+					certSubject = cert
+				}
 			}
 		}
 		if payloadType == "PortScan" {
@@ -543,8 +546,8 @@ func AddResultAsync(taskID string, payloadType string, payloadJSON string) {
 
 		assetBuffer <- Asset{
 			TenantID: tenantID, ProjectID: projectID, TaskID: taskID, RootTaskID: rootTaskID, Target: target, Protocol: payloadType,
-			Port: port, URL: actualURL, Title: title, Service: service,
-			Source: normalizeTarget(source),
+			Port: port, URL: actualURL, Title: title, Service: service, CertSubject: certSubject,
+			Source: ResultLineageSource(DB, tenantID, projectID, source),
 			Tags:   payloadJSON, CDN: cdn, Status: "alive", CreatedAt: time.Now(), UpdatedAt: time.Now(),
 		}
 	case isFingerprintPayloadType(payloadType):

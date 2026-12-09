@@ -77,6 +77,7 @@ func (rm *ResourceManager) ProvisionInstance(
 		Tags:        "cloud=true,auto_scaled=true,target_type=all",
 		PSK:         psk,
 		DownloadURL: downloadURL,
+		Workers:     policy.AgentWorkers,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("render cloud-init: %w", err)

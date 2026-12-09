@@ -8,8 +8,9 @@ import {
 } from './taskResultTabs';
 
 describe('taskResultTabs', () => {
-    it('prefers vulnerabilities, then assets, then fingerprints', () => {
+    it('prefers vulnerabilities, then info, then assets, then fingerprints', () => {
         expect(firstNonEmptyResultTab(1, 9, 9)).toBe('vulns');
+        expect(firstNonEmptyResultTab(0, 2, 9, 0, 4)).toBe('info');
         expect(firstNonEmptyResultTab(0, 2, 9)).toBe('assets');
         expect(firstNonEmptyResultTab(0, 0, 1)).toBe('fingerprints');
         expect(firstNonEmptyResultTab(0, 0, 0)).toBe('vulns');

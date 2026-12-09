@@ -7,6 +7,7 @@ export interface CloudPolicyFormValues {
     cloud_account_id?: string;
     min_instances: number;
     max_instances: number;
+    agent_workers: number;
     scale_up_threshold: number;
     scale_down_threshold: number;
     cooldown_seconds: number;
@@ -20,6 +21,7 @@ export const buildDefaultPolicyFormValues = (accounts: API.CloudAccount[]): Clou
     name: '经济型弹性扫描策略',
     min_instances: 0,
     max_instances: 5,
+    agent_workers: 0,
     scale_up_threshold: 50,
     scale_down_threshold: 0,
     cooldown_seconds: 180,
@@ -40,6 +42,7 @@ export const buildPolicyFormValues = (
         cloud_account_id: policy.cloud_account_id ?? defaults.cloud_account_id,
         min_instances: policy.min_instances ?? defaults.min_instances,
         max_instances: policy.max_instances ?? defaults.max_instances,
+        agent_workers: policy.agent_workers ?? defaults.agent_workers,
         scale_up_threshold: policy.scale_up_threshold ?? defaults.scale_up_threshold,
         scale_down_threshold: policy.scale_down_threshold ?? defaults.scale_down_threshold,
         cooldown_seconds: policy.cooldown_seconds ?? defaults.cooldown_seconds,
@@ -89,7 +92,8 @@ ExecStart=$AGENT_BIN \\
     --id "{{.AgentID}}" \\
     --api "{{.APIURL}}" \\
     --tags "cloud=true,auto_scaled=true,target_type=all"{{if .PSK}} \\
-    --psk "{{.PSK}}"{{end}}
+    --psk "{{.PSK}}"{{end}}{{if gt .Workers 0}} \\
+    --workers "{{.Workers}}"{{end}}
 Restart=always
 RestartSec=5
 StandardOutput=append:/var/log/argus/agent.log

@@ -444,8 +444,11 @@ G31 新增的 additive、append-only 表，保存 `argus.timing/v1` 的已校验
 | `cert_subject` | string | TLS 证书主体 | - |
 | `cert_expiry` | timestamp | TLS 证书过期时间 | - |
 | `cdn` | boolean | 是否疑似 CDN 资产（Migration 003，`tag=cdn` 探测与 CDN-Domain 记录置 true） | Not Null, Default:`false` |
-| `tags` | jsonb | 资产标签 | - |
+| `tags` | jsonb | 原始上报与结构化证据；Web 包含有界响应哈希、证书和归一化模板 | - |
+| `source` | string | 最近发现路径的父目标（归一化），供 `/lineage` 回溯 | - |
 | `status` | string | `alive` / `inactive` 等 | Index, Default:`alive` |
+| `taint_status` | string | 哨兵结果质量标记：`suspect_catchall` / `duplicate_web`；空值为可信 | Index, Migration 608 |
+| `taint_reason` | text | 规则/AI 复核理由、事件 ID 与重复站点 canonical | - |
 | `owner_id` | string | 责任人 | Index |
 | `cred_id` | string | 关联凭证 | Index |
 | `created_at` / `updated_at` | timestamp | 审计时间 | - |
@@ -692,7 +695,7 @@ G31 新增的 additive、append-only 表，保存 `argus.timing/v1` 的已校验
 
 | 表 | 冲突键 | 冲突后更新字段 |
 |----|--------|----------------|
-| `assets` | `(project_id, target, protocol)` | `task_id`、`port`、`url`、`title`、`service`、`cert_subject`、`cert_expiry`、`status`、`updated_at` |
+| `assets` | `(project_id, target, protocol)` | `task_id`、`root_task_id`、`port`、`url`、`title`、`service`、`cert_subject`、`cert_expiry`、`source`、`tags`、`status`、`updated_at`；哨兵污点不被后续扫描覆盖 |
 | `fingerprint_hits` | `(project_id, target, product_name)` | `task_id`、`rule_name`、`evidence`、`updated_at` |
 | `vulnerabilities` | `(project_id, target, plugin)` | `task_id`、`severity`、`payload`、`request`、`response`、`description`、`reference`、`matched_at`、`status`、`updated_at` |
 
@@ -745,6 +748,7 @@ G31 新增的 additive、append-only 表，保存 `argus.timing/v1` 的已校验
 | `enabled` | boolean | 是否启用 | Index, Default:`false` |
 | `min_instances` | integer | 最小实例数 | Default:`0` |
 | `max_instances` | integer | 最大实例数（硬上限） | Default:`5` |
+| `agent_workers` | integer | 每实例 Agent worker 数（用户可选）；`0`=Agent 按 CPU 自动检测，扩容估算保守按 4 槽；`1-16` 时 Cloud-Init 显式传 `--workers`（Migration 609） | Default:`0` |
 | `scale_up_threshold` | integer | 扩容队列阈值 | Default:`50` |
 | `scale_down_threshold` | integer | 缩容空闲阈值 | Default:`3` |
 | `cooldown_seconds` | integer | 冷却时间（秒） | Default:`300` |

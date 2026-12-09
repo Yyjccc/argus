@@ -383,6 +383,22 @@ export function buildAssetColumnsForKind({
             hostColumn,
             cdnColumn,
             {
+                title: '哨兵复核',
+                key: 'sentinel_taint',
+                width: 130,
+                render: (_, record) => {
+                    if (!record.TaintStatus) return <Text type="secondary">-</Text>;
+                    const duplicate = record.TaintStatus === 'duplicate_web';
+                    return (
+                        <Tooltip title={record.TaintReason || '该结果仅作为观察项保留，不计入可信 Web 站点数'}>
+                            <Tag color={duplicate ? 'cyan' : 'volcano'} style={{ margin: 0 }}>
+                                {duplicate ? '重复站点' : '疑似 catch-all'}
+                            </Tag>
+                        </Tooltip>
+                    );
+                },
+            },
+            {
                 title: 'URL',
                 key: 'url',
                 ellipsis: true,
@@ -502,8 +518,8 @@ export function buildAssetColumnsForKind({
 }
 
 export function buildFingerprintColumns(
-    onViewAssets: (target: string) => void,
-    onViewVulns: (target: string) => void,
+    expandedProducts: string[],
+    toggleGroup: (name: string, expanded: boolean) => void,
 ): ColumnsType<API.FingerprintGroup> {
     return [
         {
@@ -535,40 +551,25 @@ export function buildFingerprintColumns(
             title: '目标',
             key: 'targets',
             render: (_, record) => {
-                const targets = record.Targets || [];
-                if (targets.length === 0) return <Text type="secondary">-</Text>;
+                const hits = record.TargetCount || 0;
+                const distinct = record.DistinctTargetCount ?? hits;
+                const expanded = expandedProducts.includes(record.ProductName);
                 return (
-                    <div style={{ maxHeight: 180, overflow: 'auto', display: 'grid', gap: 6 }}>
-                        {targets.map((target, index) => {
-                            const displayURL = target.MatchedURL || target.Target;
-                            return (
-                                <Space key={`${displayURL}-${index}`} size={6} wrap>
-                                    <Text copyable={{ text: displayURL }} style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}>
-                                        {displayURL}
-                                    </Text>
-                                    {target.Source && (
-                                        <Tag color={fingerprintSourceColor(target.Source)} style={{ margin: 0, fontSize: 11 }}>
-                                            {fingerprintSourceLabel(target.Source, target.SourceLabel)}
-                                        </Tag>
-                                    )}
-                                    {target.RuleName && target.RuleName !== 'Finger' && target.RuleName !== 'Active-Finger' && (
-                                        <Tag color="default">{target.RuleName}</Tag>
-                                    )}
-                                    {target.Evidence && (
-                                        <Popover
-                                            content={<pre style={{ maxWidth: 520, maxHeight: 320, overflow: 'auto', fontSize: 11, margin: 0 }}>{target.Evidence}</pre>}
-                                            title="匹配证据"
-                                            trigger="hover"
-                                        >
-                                            <Tag color="geekblue" style={{ cursor: 'pointer', margin: 0, fontSize: 11 }}>证据</Tag>
-                                        </Popover>
-                                    )}
-                                    <Button type="link" size="small" style={{ padding: 0 }} onClick={() => onViewAssets(target.Target)}>看资产</Button>
-                                    <Button type="link" size="small" style={{ padding: 0 }} onClick={() => onViewVulns(target.Target)}>看漏洞</Button>
-                                </Space>
-                            );
-                        })}
-                    </div>
+                    <Space size={6} wrap>
+                        <Tag>{distinct} 个目标</Tag>
+                        <Tag color="blue">{hits} 条命中</Tag>
+                        <Button
+                            type="link"
+                            size="small"
+                            style={{ padding: 0 }}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                toggleGroup(record.ProductName, !expanded);
+                            }}
+                        >
+                            {expanded ? '收起' : '展开查看'}
+                        </Button>
+                    </Space>
                 );
             },
         },

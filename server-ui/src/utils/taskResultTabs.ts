@@ -1,4 +1,4 @@
-export type ResultTabKey = 'vulns' | 'assets' | 'fingerprints' | 'content';
+export type ResultTabKey = 'vulns' | 'info' | 'assets' | 'fingerprints' | 'content';
 export type AssetKind = 'web' | 'host_port' | 'domain' | 'resolution' | 'other';
 export type ResultPageState = { current: number; pageSize: number; total: number };
 
@@ -39,8 +39,9 @@ export const emptyAssetKindCounts = (): Record<AssetKind, number> => ({
     other: 0,
 });
 
-export function firstNonEmptyResultTab(vulnerabilities: number, assets: number, fingerprints: number, contentFindings: number = 0): ResultTabKey {
+export function firstNonEmptyResultTab(vulnerabilities: number, assets: number, fingerprints: number, contentFindings: number = 0, infoFindings: number = 0): ResultTabKey {
     if (vulnerabilities > 0) return 'vulns';
+    if (infoFindings > 0) return 'info';
     if (assets > 0) return 'assets';
     if (fingerprints > 0) return 'fingerprints';
     if (contentFindings > 0) return 'content';

@@ -107,6 +107,9 @@ func (c *Controller) Run(ctx context.Context) {
 }
 
 func (c *Controller) reconcile(ctx context.Context) {
+	if err := c.rebalanceDispatching(ctx); err != nil {
+		log.Printf("[DispatchCtl] rebalance pass failed: %v", err)
+	}
 	if err := c.dispatchNew(ctx); err != nil {
 		log.Printf("[DispatchCtl] dispatch pass failed: %v", err)
 	}
@@ -277,11 +280,17 @@ func (c *Controller) selectAgent(sub *db.SubTask, exclude map[string]bool, infli
 		if exclude != nil && exclude[n.AgentID] {
 			continue
 		}
-		// Alive requires a strong liveness signal: either a fresh heartbeat or an
-		// active subscribe stream (mirrors the death detector's OR-logic).
+		// Controller-push only routes to Agents that already have an active
+		// Subscribe stream. A fresh heartbeat after Register is not enough:
+		// the agent may still be syncing rules and cannot receive the push,
+		// which previously left work Dispatching for minutes. When no
+		// notifier is wired, fall back to a fresh heartbeat.
 		fresh := nowMilli-n.LastBeat < agentLivenessWindowMillis
-		online := c.notifier != nil && c.notifier.IsAgentOnline(n.AgentID)
-		if !online && !fresh {
+		if c.notifier != nil {
+			if !c.notifier.IsAgentOnline(n.AgentID) {
+				continue
+			}
+		} else if !fresh {
 			continue
 		}
 		matched, _ := db.NodeMatchesSelectorRules(selectorMap, rules, n.Tags)

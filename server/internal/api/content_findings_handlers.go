@@ -27,7 +27,7 @@ func scopeContentFindings(c *gin.Context, query *gorm.DB) *gorm.DB {
 
 func listCrawlSiteCandidates(c *gin.Context) {
 	var items []db.CrawlSiteCandidate
-	query := db.DB.Model(&db.CrawlSiteCandidate{})
+	query := db.DB.Model(&db.CrawlSiteCandidate{}).Where("NOT (ai_status = ? AND ai_reason = ?)", "duplicate", db.CrawlHostStoredReason)
 	query = scopeContentFindings(c, query)
 	if status := strings.TrimSpace(c.Query("ai_status")); status != "" {
 		query = query.Where("ai_status = ?", status)
@@ -43,6 +43,28 @@ func listCrawlSiteCandidates(c *gin.Context) {
 	page, pageSize, total, ok := paginateResultQuery(c, query, &db.CrawlSiteCandidate{}, &items)
 	if !ok {
 		return
+	}
+	// Held is a durable admission outcome, not a live attempt status. Once the
+	// existing resume mechanism releases it, avoid displaying stale "paused".
+	var heldIDs []string
+	for _, item := range items {
+		if item.ScanStatus == "held" && item.ScanTaskID != "" {
+			heldIDs = append(heldIDs, item.ScanTaskID)
+		}
+	}
+	if len(heldIDs) > 0 {
+		var attempts []db.SubTask
+		if db.DB.Select("id", "status").Where("tenant_id = ? AND id IN ?", currentTenantID(c), heldIDs).Find(&attempts).Error == nil {
+			statuses := map[string]string{}
+			for _, attempt := range attempts {
+				statuses[attempt.ID] = attempt.Status
+			}
+			for i := range items {
+				if status := statuses[items[i].ScanTaskID]; items[i].ScanStatus == "held" && status != "" && db.CanonicalAttemptState(status) != db.AttemptStatePaused {
+					items[i].ScanStatus, items[i].ScanReason = "queued", ""
+				}
+			}
+		}
 	}
 	c.JSON(http.StatusOK, pagedResponse(items, total, page, pageSize, ""))
 }

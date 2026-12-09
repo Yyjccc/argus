@@ -159,6 +159,36 @@ func applyWEBFields(block *webBlock, msg OutputMessage) {
 	if incoming.Redirect != "" && block.Web.Redirect == "" {
 		block.Web.Redirect = incoming.Redirect
 	}
+	mergeWebEvidence := func(dst *WebInfo, src WebInfo, replace bool) {
+		if replace || dst.BodySHA256 == "" {
+			dst.BodySHA256 = src.BodySHA256
+		}
+		if replace || dst.BodyMD5 == "" {
+			dst.BodyMD5 = src.BodyMD5
+		}
+		if replace || dst.BodySimhash == "" {
+			dst.BodySimhash = src.BodySimhash
+		}
+		if replace || dst.HeaderSHA256 == "" {
+			dst.HeaderSHA256 = src.HeaderSHA256
+		}
+		if replace || dst.FavIconMMH3 == "" {
+			dst.FavIconMMH3 = src.FavIconMMH3
+		}
+		if replace || dst.CertSHA256 == "" {
+			dst.CertSHA256 = src.CertSHA256
+		}
+		if replace || dst.Server == "" {
+			dst.Server = src.Server
+		}
+		if replace || dst.ContentType == "" {
+			dst.ContentType = src.ContentType
+		}
+		if replace || dst.BodyPreview == "" {
+			dst.BodyPreview = src.BodyPreview
+		}
+	}
+	mergeWebEvidence(&block.Web, incoming, incoming.Status != "" && newRank > oldRank)
 }
 
 func webStatusRank(status string) int {

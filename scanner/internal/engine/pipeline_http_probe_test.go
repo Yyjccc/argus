@@ -3,6 +3,9 @@ package engine
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -98,6 +101,83 @@ func TestRunHTTPProbeReusesSessionForRedirectsAndPropagatesParentContext(t *test
 	}
 	if session.closed != 1 {
 		t.Fatalf("expected one session close, got %d", session.closed)
+	}
+}
+
+func TestRunHTTPProbeOmits400WhenOtherSchemeResponds(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	httpsURL := server.URL
+	httpURL := "http://" + strings.TrimPrefix(httpsURL, "https://")
+	urlMap := make(map[string]structs.URLEntity)
+	var emitted []structs.OutputMessage
+	webRuntime := web.NewRuntime(
+		urlMap, &sync.Mutex{}, nil, nil, nil, nil, nil, nil,
+		map[string][]string{}, &sync.Mutex{}, func(msg structs.OutputMessage) {
+			emitted = append(emitted, msg)
+		},
+	)
+	ctx := &ScanContext{Ctx: context.Background()}
+	cfg := &Config{WebTimeout: 5, WebThreads: 1}
+
+	if err := (&Pipeline{}).runHTTPProbe(ctx, cfg, []string{httpURL, httpsURL}, webRuntime); err != nil {
+		t.Fatal(err)
+	}
+	if len(emitted) != 1 || emitted[0].URI != httpsURL || emitted[0].Web.Status != "200" {
+		t.Fatalf("want only the HTTPS 200 result, got %+v", emitted)
+	}
+	if _, found := urlMap[httpURL]; found {
+		t.Fatal("discarded 400 must not remain in the URL map")
+	}
+}
+
+func TestHTTPProbeResultsMatchOnlyComparableResponses(t *testing.T) {
+	for _, test := range []struct {
+		name, badURL, otherURL string
+		otherStatus            int
+		keepBad                bool
+	}{
+		{"default ports", "http://Example.test:80", "https://example.test/", 200, false},
+		{"same explicit port", "https://example.test:8443/a", "http://example.test:8443/a", 302, false},
+		{"single response", "http://example.test", "", 0, true},
+		{"both bad requests", "http://example.test", "https://example.test", 400, true},
+		{"same scheme", "http://example.test", "http://example.test:80/", 200, true},
+		{"different port", "http://example.test:8080", "https://example.test:8443", 200, true},
+		{"different host", "http://a.example.test", "https://b.example.test", 200, true},
+		{"different path", "http://example.test/a", "https://example.test/b", 200, true},
+		{"different query", "http://example.test/a?id=1", "https://example.test/a?id=2", 200, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, otherFirst := range []bool{false, true} {
+				var emitted []runner.Result
+				results := httpProbeResults{
+					emit:      func(result runner.Result) { emitted = append(emitted, result) },
+					responses: make(map[httpProbeEndpoint]struct{}),
+				}
+				bad := runner.Result{URL: test.badURL, StatusCode: http.StatusBadRequest}
+				other := runner.Result{URL: test.otherURL, StatusCode: test.otherStatus}
+				if otherFirst && other.URL != "" {
+					results.observe(other)
+				}
+				results.observe(bad)
+				if !otherFirst && other.URL != "" {
+					results.observe(other)
+				}
+				results.flush()
+
+				var sawBad, sawOther bool
+				for _, result := range emitted {
+					sawBad = sawBad || result.URL == bad.URL
+					sawOther = sawOther || result.URL == other.URL
+				}
+				if sawBad != test.keepBad || (other.URL != "" && !sawOther) {
+					t.Errorf("otherFirst=%v: kept 400=%v, want %v; kept alternate=%v", otherFirst, sawBad, test.keepBad, sawOther)
+				}
+			}
+		})
 	}
 }
 

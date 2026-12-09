@@ -26,6 +26,23 @@ func TestRecordAndLookupWebLineage(t *testing.T) {
 	}
 }
 
+func TestWebLineageParentUsesResolvedIPPort(t *testing.T) {
+	ctx := newLineageTestContext()
+	msg := structs.OutputMessage{Type: "Web", URI: "https://www.example.com:8443/login"}
+	if got := LineageSourceFor(ctx, msg); got != "1.2.3.4:8443" {
+		t.Fatalf("domain web parent=%q want resolved ip:port", got)
+	}
+}
+
+func TestWebLineageParentFallsBackToDomain(t *testing.T) {
+	ctx := newLineageTestContext()
+	ctx.IPDomainMap = map[string][]string{}
+	msg := structs.OutputMessage{Type: "Web", URI: "https://www.example.com:8443/login"}
+	if got := LineageSourceFor(ctx, msg); got != "www.example.com" {
+		t.Fatalf("unresolved domain web parent=%q want domain", got)
+	}
+}
+
 func TestPortScanLineageParentIsIP(t *testing.T) {
 	ctx := newLineageTestContext()
 	msg := structs.OutputMessage{Type: "PortScan", IP: "1.2.3.4", Port: "80"}
@@ -37,8 +54,8 @@ func TestPortScanLineageParentIsIP(t *testing.T) {
 func TestIPAliveLineageParentFromIPDomainMap(t *testing.T) {
 	ctx := newLineageTestContext()
 	msg := structs.OutputMessage{Type: "IPAlive", IP: "1.2.3.4"}
-	if got := LineageSourceFor(ctx, msg); got != "www.example.com" {
-		t.Fatalf("ipalive parent=%q want www.example.com", got)
+	if got := LineageSourceFor(ctx, msg); got != "example.com" {
+		t.Fatalf("ipalive parent=%q want seed domain example.com", got)
 	}
 }
 
@@ -81,8 +98,8 @@ func TestIPAliveLineageSegmentSelectionAndDomainFallback(t *testing.T) {
 	}
 	// 1.2.3.4 不在 10.3.130.0/24 内 → 回退到解析它的域名。
 	outside := structs.OutputMessage{Type: "IPAlive", IP: "1.2.3.4"}
-	if got := LineageSourceFor(ctx, outside); got != "www.example.com" {
-		t.Fatalf("outside-segment ipalive parent=%q want www.example.com", got)
+	if got := LineageSourceFor(ctx, outside); got != "example.com" {
+		t.Fatalf("outside-segment ipalive parent=%q want seed domain example.com", got)
 	}
 	// 10.3.130.7 在段内（即使域名表无关）→ 命中段输入。
 	inside := structs.OutputMessage{Type: "IPAlive", IP: "10.3.130.7"}
@@ -122,5 +139,37 @@ func TestLineageNilAndUnknownSafe(t *testing.T) {
 	}
 	if got := LineageSourceFor(ctx, structs.OutputMessage{Type: "Nuclei"}); got != "" {
 		t.Fatalf("unmapped type should yield empty source, got %q", got)
+	}
+}
+
+func TestRealIPLineageParentIsRootDomain(t *testing.T) {
+	ctx := newLineageTestContext()
+	msg := structs.OutputMessage{Type: "RealIP", Domain: "www.example.com", IPs: []string{"1.2.3.4"}}
+	if got := LineageSourceFor(ctx, msg); got != "example.com" {
+		t.Fatalf("realip parent=%q want example.com", got)
+	}
+}
+
+func TestSubdomainLineageParentFromURLInput(t *testing.T) {
+	ctx := &ScanContext{
+		Config:         Config{Targets: []string{"https://example.com/login"}},
+		IPDomainMap:    map[string][]string{},
+		LineageParents: map[string]string{},
+	}
+	msg := structs.OutputMessage{Type: "DNS-SubFinder", Domain: "www.example.com"}
+	if got := LineageSourceFor(ctx, msg); got != "example.com" {
+		t.Fatalf("url-seed subdomain parent=%q want example.com", got)
+	}
+}
+
+func TestIPAliveUsesURLSeedHost(t *testing.T) {
+	ctx := &ScanContext{
+		Config:         Config{Targets: []string{"http://example.com"}},
+		IPDomainMap:    map[string][]string{"1.2.3.4": {"www.example.com"}},
+		LineageParents: map[string]string{},
+	}
+	msg := structs.OutputMessage{Type: "IPAlive", IP: "1.2.3.4"}
+	if got := LineageSourceFor(ctx, msg); got != "example.com" {
+		t.Fatalf("url-seed ipalive parent=%q want example.com", got)
 	}
 }

@@ -22,10 +22,11 @@ const (
 type scaleUpReason string
 
 const (
-	scaleUpReasonNone        scaleUpReason = ""
-	scaleUpReasonMinCapacity scaleUpReason = "min_capacity"
-	scaleUpReasonColdStart   scaleUpReason = "cold_start"
-	scaleUpReasonThreshold   scaleUpReason = "threshold"
+	scaleUpReasonNone             scaleUpReason = ""
+	scaleUpReasonMinCapacity      scaleUpReason = "min_capacity"
+	scaleUpReasonColdStart        scaleUpReason = "cold_start"
+	scaleUpReasonThreshold        scaleUpReason = "threshold"
+	scaleUpReasonCapacityShortage scaleUpReason = "capacity_shortage"
 )
 
 // ============================================================================
@@ -98,11 +99,11 @@ func (as *AutoScaler) evaluate(ctx context.Context) {
 		return // 没有启用的策略，跳过
 	}
 
-	// 按租户统计积压目标数，避免跨租户误扩容。
-	queueDepthByTenant := as.queryPendingTargetsByTenant()
+	// 按租户统计可运行 Attempt 与真实空闲槽位，避免跨租户误扩容。
+	demandByTenant := as.queryScaleDemandByTenant()
 
 	for _, policy := range policies {
-		as.evaluatePolicy(ctx, &policy, queueDepthByTenant[policy.TenantID])
+		as.evaluatePolicyWithDemand(ctx, &policy, demandByTenant[policy.TenantID])
 	}
 }
 
@@ -131,50 +132,10 @@ func (as *AutoScaler) queryPendingTargetsByTenant() map[string]int64 {
 }
 
 // evaluatePolicy 对单个策略执行伸缩判定
+// evaluatePolicy preserves the legacy target-depth entry point used by tests
+// and integrations. Production uses evaluatePolicyWithDemand below.
 func (as *AutoScaler) evaluatePolicy(ctx context.Context, policy *db.CloudScalingPolicy, queueDepth int64) {
-	// 查询当前该策略下运行中的云实例数
-	var activeInstances int64
-	as.db.Model(&db.CloudInstance{}).
-		Where("policy_id = ? AND status IN ?", policy.ID, []string{
-			db.CloudStatusProvisioning,
-			db.CloudStatusWaitingReady,
-			db.CloudStatusRunning,
-		}).Count(&activeInstances)
-
-	var inFlightInstances int64
-	as.db.Model(&db.CloudInstance{}).
-		Where("policy_id = ? AND status IN ?", policy.ID, []string{
-			db.CloudStatusProvisioning,
-			db.CloudStatusWaitingReady,
-			db.CloudStatusRebooting,
-		}).Count(&inFlightInstances)
-
-	var aliveAgents int64
-	as.db.Model(&db.Node{}).
-		Where("tenant_id = ? AND status = ?", policy.TenantID, "Alive").
-		Count(&aliveAgents)
-
-	// Scale Up 判定
-	if needed, reason := calculateScaleUpDecision(policy, queueDepth, activeInstances, inFlightInstances, aliveAgents); needed > 0 {
-		if policyInCooldown(policy) {
-			return
-		}
-		requested := needed
-		allowed := capAutomaticScaleUpCount(requested)
-		log.Printf("[AutoScaler] Scale UP: policy=%s reason=%s queue=%d threshold=%d active_instances=%d alive_agents=%d max=%d requested=%d allowed=%d",
-			policy.Name, reason, queueDepth, policy.ScaleUpThreshold, activeInstances, aliveAgents, policy.MaxInstances, requested, allowed)
-		as.executeScaleUp(ctx, policy, int(allowed), "", "")
-		return
-	}
-
-	if policyInCooldown(policy) {
-		return
-	}
-
-	// Scale Down 判定
-	if queueDepth <= int64(policy.ScaleDownThreshold) && activeInstances > int64(policy.MinInstances) {
-		as.scaleDown(ctx, policy, activeInstances)
-	}
+	as.evaluatePolicyWithDemand(ctx, policy, scaleDemand{PendingAttempts: queueDepth, PendingTargets: queueDepth})
 }
 
 func policyInCooldown(policy *db.CloudScalingPolicy) bool {

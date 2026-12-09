@@ -16,6 +16,9 @@ type lineageResponseForTest struct {
 		Stage    string `json:"stage"`
 		NodeType string `json:"node_type"`
 	} `json:"nodes"`
+	Complete      bool   `json:"complete"`
+	OriginMatched bool   `json:"origin_matched"`
+	Message       string `json:"message"`
 }
 
 func invokeLineageHandler(t *testing.T, path, id string, handler gin.HandlerFunc) lineageResponseForTest {
@@ -166,6 +169,118 @@ func TestAssetLineageSegmentInputIsStartNode(t *testing.T) {
 	}
 }
 
+func TestAssetLineageBridgesResolutionWhenIPAliveMissing(t *testing.T) {
+	store := setupAITestDB(t)
+	project := db.Project{ID: "lin-resolution", TenantID: "default", OwnerUserID: "user-1", Name: "Lin Resolution"}
+	if err := store.Create(&project).Error; err != nil {
+		t.Fatalf("seed project: %v", err)
+	}
+	root := db.RootTask{ID: "root-resolution", TenantID: "default", ProjectID: project.ID, OriginalTargets: `["example.com"]`}
+	if err := store.Create(&root).Error; err != nil {
+		t.Fatalf("seed root: %v", err)
+	}
+	chain := []db.Asset{
+		{TenantID: "default", ProjectID: project.ID, RootTaskID: root.ID, Target: "example.com", Protocol: "Domain"},
+		{TenantID: "default", ProjectID: project.ID, RootTaskID: root.ID, Target: "www.example.com", Protocol: "RealIP", Source: "example.com", Tags: `{"domain":"www.example.com","ips":["1.2.3.4"]}`},
+		{TenantID: "default", ProjectID: project.ID, RootTaskID: root.ID, Target: "1.2.3.4:8443", Protocol: "PortScan", Source: "1.2.3.4"},
+		{TenantID: "default", ProjectID: project.ID, RootTaskID: root.ID, Target: "https://www.example.com:8443", Protocol: "Web", Source: "1.2.3.4:8443"},
+	}
+	for i := range chain {
+		if err := store.Create(&chain[i]).Error; err != nil {
+			t.Fatalf("seed asset %d: %v", i, err)
+		}
+	}
+
+	web := chain[len(chain)-1]
+	resp := invokeLineageHandler(t, "/assets/"+fmt.Sprint(web.ID)+"/lineage?project_id="+project.ID, fmt.Sprint(web.ID), getAssetLineage)
+	if !resp.Complete || !resp.OriginMatched {
+		t.Fatalf("resolved chain must have a verified original input: %+v", resp)
+	}
+	got := nodeSummary(resp)
+	want := []string{
+		"input:input:example.com",
+		"asset:Domain:example.com",
+		"asset:RealIP:www.example.com",
+		"asset:resolution:1.2.3.4",
+		"asset:PortScan:1.2.3.4:8443",
+		"asset:Web:https://www.example.com:8443",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("lineage length=%d want %d\ngot:  %v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("node[%d]=%q want %q\ngot:  %v", i, got[i], want[i], got)
+		}
+	}
+}
+
+func TestAssetLineageOriginMustMatchRootTaskInput(t *testing.T) {
+	store := setupAITestDB(t)
+	project := db.Project{ID: "lin-origin", TenantID: "default", OwnerUserID: "user-1", Name: "Lin Origin"}
+	if err := store.Create(&project).Error; err != nil {
+		t.Fatal(err)
+	}
+	urlRoot := db.RootTask{ID: "root-url", TenantID: "default", ProjectID: project.ID, OriginalTargets: `["https://example.com/login"]`}
+	cidrRoot := db.RootTask{ID: "root-cidr", TenantID: "default", ProjectID: project.ID, OriginalTargets: `["10.0.0.0/24"]`}
+	otherRoot := db.RootTask{ID: "root-other", TenantID: "default", ProjectID: project.ID, OriginalTargets: `["unrelated.example"]`}
+	for _, root := range []db.RootTask{urlRoot, cidrRoot, otherRoot} {
+		if err := store.Create(&root).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	web := db.Asset{TenantID: "default", ProjectID: project.ID, RootTaskID: urlRoot.ID, Target: "https://example.com:443", Protocol: "Web", Source: "example.com"}
+	cidrPort := db.Asset{TenantID: "default", ProjectID: project.ID, RootTaskID: cidrRoot.ID, Target: "10.0.0.5:80", Protocol: "PortScan", Source: "10.0.0.5"}
+	orphan := db.Asset{TenantID: "default", ProjectID: project.ID, RootTaskID: otherRoot.ID, Target: "192.0.2.8:443", Protocol: "PortScan", Source: "192.0.2.8"}
+	for _, asset := range []*db.Asset{&web, &cidrPort, &orphan} {
+		if err := store.Create(asset).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	urlResp := invokeLineageHandler(t, "/assets/"+fmt.Sprint(web.ID)+"/lineage?project_id="+project.ID, fmt.Sprint(web.ID), getAssetLineage)
+	if !urlResp.Complete || !urlResp.OriginMatched || urlResp.Nodes[0].Target != "https://example.com/login" {
+		t.Fatalf("original URL was not preserved: %+v", urlResp)
+	}
+	cidrResp := invokeLineageHandler(t, "/assets/"+fmt.Sprint(cidrPort.ID)+"/lineage?project_id="+project.ID, fmt.Sprint(cidrPort.ID), getAssetLineage)
+	if !cidrResp.Complete || cidrResp.Nodes[0].Target != "10.0.0.0/24" {
+		t.Fatalf("CIDR origin was not matched: %+v", cidrResp)
+	}
+	orphanResp := invokeLineageHandler(t, "/assets/"+fmt.Sprint(orphan.ID)+"/lineage?project_id="+project.ID, fmt.Sprint(orphan.ID), getAssetLineage)
+	if orphanResp.Complete || orphanResp.OriginMatched || orphanResp.Message == "" {
+		t.Fatalf("derived IP must be marked as an incomplete lineage: %+v", orphanResp)
+	}
+}
+
+func TestCrawlSiteLineageUsesSourceURLAndOriginalInput(t *testing.T) {
+	store := setupAITestDB(t)
+	if err := store.AutoMigrate(&db.CrawlSiteCandidate{}); err != nil {
+		t.Fatal(err)
+	}
+	project := db.Project{ID: "lin-crawl", TenantID: "default", OwnerUserID: "user-1", Name: "Lin Crawl"}
+	root := db.RootTask{ID: "root-crawl", TenantID: "default", ProjectID: project.ID, OriginalTargets: `["https://example.com/start"]`}
+	for _, row := range []interface{}{&project, &root} {
+		if err := store.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	source := db.Asset{TenantID: "default", ProjectID: project.ID, RootTaskID: root.ID, Target: "https://example.com:443", Protocol: "Web"}
+	if err := store.Create(&source).Error; err != nil {
+		t.Fatal(err)
+	}
+	candidate := db.CrawlSiteCandidate{TenantID: "default", ProjectID: project.ID, RootTaskID: root.ID, SourceURL: "https://example.com/start", URL: "https://api.example.com:8443", SiteType: "path_app"}
+	if err := store.Create(&candidate).Error; err != nil {
+		t.Fatal(err)
+	}
+	resp := invokeLineageHandler(t, "/crawl-site-candidates/"+fmt.Sprint(candidate.ID)+"/lineage?project_id="+project.ID, fmt.Sprint(candidate.ID), getCrawlSiteLineage)
+	if !resp.Complete || !resp.OriginMatched || resp.Nodes[0].Target != "https://example.com/start" {
+		t.Fatalf("crawl lineage origin=%+v", resp)
+	}
+	got := nodeSummary(resp)
+	if len(got) != 4 || got[1] != "asset:Web:https://example.com:443" || got[2] != "api:source_url:https://example.com/start" || got[3] != "crawl_site:CrawlSite:https://api.example.com:8443" {
+		t.Fatalf("crawl lineage nodes=%v", got)
+	}
+}
+
 func TestVulnAndFingerprintLineageAppendNode(t *testing.T) {
 	store := setupAITestDB(t)
 	project := db.Project{ID: "lin-vf", TenantID: "default", OwnerUserID: "user-1", Name: "Lin VF"}
@@ -199,5 +314,160 @@ func TestVulnAndFingerprintLineageAppendNode(t *testing.T) {
 	fGot := nodeSummary(fResp)
 	if len(fGot) != 4 || fGot[0] != "input:input:1.2.3.4:80" || fGot[3] != "fingerprint:nginx:http://1.2.3.4:80" {
 		t.Fatalf("fingerprint lineage wrong: %v", fGot)
+	}
+}
+
+func TestAssetLineageWebOriginMatchesDomainSeedWhenChainStartsAtIP(t *testing.T) {
+	store := setupAITestDB(t)
+	project := db.Project{ID: "lin-web-ip", TenantID: "default", OwnerUserID: "user-1", Name: "Lin Web IP"}
+	root := db.RootTask{ID: "root-web-ip", TenantID: "default", ProjectID: project.ID, OriginalTargets: `["example.com"]`}
+	for _, row := range []interface{}{&project, &root} {
+		if err := store.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	chain := []db.Asset{
+		{TenantID: "default", ProjectID: project.ID, RootTaskID: root.ID, Target: "1.2.3.4", Protocol: "IPAlive", Source: ""},
+		{TenantID: "default", ProjectID: project.ID, RootTaskID: root.ID, Target: "1.2.3.4:443", Protocol: "PortScan", Source: "1.2.3.4"},
+		{TenantID: "default", ProjectID: project.ID, RootTaskID: root.ID, Target: "https://www.example.com:443", Protocol: "Web", Source: "1.2.3.4:443"},
+	}
+	for i := range chain {
+		if err := store.Create(&chain[i]).Error; err != nil {
+			t.Fatalf("seed asset %d: %v", i, err)
+		}
+	}
+	web := chain[len(chain)-1]
+	resp := invokeLineageHandler(t, "/assets/"+fmt.Sprint(web.ID)+"/lineage?project_id="+project.ID, fmt.Sprint(web.ID), getAssetLineage)
+	if !resp.Complete || !resp.OriginMatched || resp.Nodes[0].Target != "example.com" {
+		t.Fatalf("domain-form web starting at a derived IP must match the seed: %+v", resp)
+	}
+}
+
+func TestAssetLineageWebOriginMatchesURLAfterProtocolCorrection(t *testing.T) {
+	store := setupAITestDB(t)
+	project := db.Project{ID: "lin-web-scheme", TenantID: "default", OwnerUserID: "user-1", Name: "Lin Web Scheme"}
+	root := db.RootTask{ID: "root-web-scheme", TenantID: "default", ProjectID: project.ID, OriginalTargets: `["http://example.com/login"]`}
+	for _, row := range []interface{}{&project, &root} {
+		if err := store.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	web := db.Asset{TenantID: "default", ProjectID: project.ID, RootTaskID: root.ID, Target: "https://www.example.com:443", Protocol: "Web", Source: "1.2.3.4:443"}
+	if err := store.Create(&web).Error; err != nil {
+		t.Fatal(err)
+	}
+	resp := invokeLineageHandler(t, "/assets/"+fmt.Sprint(web.ID)+"/lineage?project_id="+project.ID, fmt.Sprint(web.ID), getAssetLineage)
+	if !resp.Complete || !resp.OriginMatched || resp.Nodes[0].Target != "http://example.com/login" {
+		t.Fatalf("https/www web must still match the http seed URL: %+v", resp)
+	}
+}
+
+func TestAssetLineageEmptyIPAliveSourceClimbsRealIPToSeed(t *testing.T) {
+	store := setupAITestDB(t)
+	project := db.Project{ID: "lin-web-climb", TenantID: "default", OwnerUserID: "user-1", Name: "Lin Web Climb"}
+	root := db.RootTask{ID: "root-web-climb", TenantID: "default", ProjectID: project.ID, OriginalTargets: `["example.com"]`}
+	for _, row := range []interface{}{&project, &root} {
+		if err := store.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	chain := []db.Asset{
+		{TenantID: "default", ProjectID: project.ID, RootTaskID: root.ID, Target: "example.com", Protocol: "Domain", Source: ""},
+		{TenantID: "default", ProjectID: project.ID, RootTaskID: root.ID, Target: "www.example.com", Protocol: "RealIP", Source: "example.com", Tags: `{"domain":"www.example.com","ips":["1.2.3.4"]}`},
+		{TenantID: "default", ProjectID: project.ID, RootTaskID: root.ID, Target: "1.2.3.4", Protocol: "IPAlive", Source: ""},
+		{TenantID: "default", ProjectID: project.ID, RootTaskID: root.ID, Target: "1.2.3.4:8443", Protocol: "PortScan", Source: "1.2.3.4"},
+		{TenantID: "default", ProjectID: project.ID, RootTaskID: root.ID, Target: "https://www.example.com:8443", Protocol: "Web", Source: "1.2.3.4:8443"},
+	}
+	for i := range chain {
+		if err := store.Create(&chain[i]).Error; err != nil {
+			t.Fatalf("seed asset %d: %v", i, err)
+		}
+	}
+	web := chain[len(chain)-1]
+	resp := invokeLineageHandler(t, "/assets/"+fmt.Sprint(web.ID)+"/lineage?project_id="+project.ID, fmt.Sprint(web.ID), getAssetLineage)
+	if !resp.Complete || !resp.OriginMatched {
+		t.Fatalf("empty IPAlive source should climb through RealIP: %+v", resp)
+	}
+	got := nodeSummary(resp)
+	want := []string{
+		"input:input:example.com",
+		"asset:Domain:example.com",
+		"asset:RealIP:www.example.com",
+		"asset:IPAlive:1.2.3.4",
+		"asset:PortScan:1.2.3.4:8443",
+		"asset:Web:https://www.example.com:8443",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("climbed lineage length=%d want %d\ngot:  %v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("node[%d]=%q want %q\ngot:  %v", i, got[i], want[i], got)
+		}
+	}
+}
+
+func TestAssetLineageBridgesIPPortSourceWithoutPortScan(t *testing.T) {
+	store := setupAITestDB(t)
+	project := db.Project{ID: "lin-web-ipport", TenantID: "default", OwnerUserID: "user-1", Name: "Lin Web IPPort"}
+	root := db.RootTask{ID: "root-web-ipport", TenantID: "default", ProjectID: project.ID, OriginalTargets: `["example.com"]`}
+	for _, row := range []interface{}{&project, &root} {
+		if err := store.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	realIP := db.Asset{TenantID: "default", ProjectID: project.ID, RootTaskID: root.ID, Target: "www.example.com", Protocol: "RealIP", Source: "example.com", Tags: `{"type":"RealIP","domain":"www.example.com","ips":["1.2.3.4"]}`}
+	domain := db.Asset{TenantID: "default", ProjectID: project.ID, RootTaskID: root.ID, Target: "example.com", Protocol: "Domain"}
+	web := db.Asset{TenantID: "default", ProjectID: project.ID, RootTaskID: root.ID, Target: "https://www.example.com:443", Protocol: "Web", Source: "1.2.3.4:443"}
+	for _, asset := range []*db.Asset{&domain, &realIP, &web} {
+		if err := store.Create(asset).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	resp := invokeLineageHandler(t, "/assets/"+fmt.Sprint(web.ID)+"/lineage?project_id="+project.ID, fmt.Sprint(web.ID), getAssetLineage)
+	if !resp.Complete || !resp.OriginMatched || resp.Nodes[0].Target != "example.com" {
+		t.Fatalf("ip:port web parent without a PortScan row must still reach the seed: %+v", resp)
+	}
+	got := nodeSummary(resp)
+	if len(got) < 4 || got[1] != "asset:Domain:example.com" || got[2] != "asset:RealIP:www.example.com" || got[3] != "asset:resolution:1.2.3.4:443" || got[len(got)-1] != "asset:Web:https://www.example.com:443" {
+		t.Fatalf("bridged ip:port lineage wrong: %v", got)
+	}
+}
+
+func TestAssetLineageCIDRMatchesHostPortOrigin(t *testing.T) {
+	store := setupAITestDB(t)
+	project := db.Project{ID: "lin-cidr-port", TenantID: "default", OwnerUserID: "user-1", Name: "Lin CIDR Port"}
+	root := db.RootTask{ID: "root-cidr-port", TenantID: "default", ProjectID: project.ID, OriginalTargets: `["10.0.0.0/24"]`}
+	for _, row := range []interface{}{&project, &root} {
+		if err := store.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	web := db.Asset{TenantID: "default", ProjectID: project.ID, RootTaskID: root.ID, Target: "http://10.0.0.9:80", Protocol: "Web", Source: "10.0.0.9:80"}
+	if err := store.Create(&web).Error; err != nil {
+		t.Fatal(err)
+	}
+	resp := invokeLineageHandler(t, "/assets/"+fmt.Sprint(web.ID)+"/lineage?project_id="+project.ID, fmt.Sprint(web.ID), getAssetLineage)
+	if !resp.Complete || !resp.OriginMatched || resp.Nodes[0].Target != "10.0.0.0/24" {
+		t.Fatalf("web whose parent is ip:port must still match the CIDR seed: %+v", resp)
+	}
+}
+
+func TestAssetLineageDoesNotInventOriginForUnrelatedWebHost(t *testing.T) {
+	store := setupAITestDB(t)
+	project := db.Project{ID: "lin-web-unrelated", TenantID: "default", OwnerUserID: "user-1", Name: "Lin Web Unrelated"}
+	root := db.RootTask{ID: "root-web-unrelated", TenantID: "default", ProjectID: project.ID, OriginalTargets: `["example.com"]`}
+	for _, row := range []interface{}{&project, &root} {
+		if err := store.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	web := db.Asset{TenantID: "default", ProjectID: project.ID, RootTaskID: root.ID, Target: "https://unrelated.invalid:443", Protocol: "Web", Source: "192.0.2.8:443"}
+	if err := store.Create(&web).Error; err != nil {
+		t.Fatal(err)
+	}
+	resp := invokeLineageHandler(t, "/assets/"+fmt.Sprint(web.ID)+"/lineage?project_id="+project.ID, fmt.Sprint(web.ID), getAssetLineage)
+	if resp.Complete || resp.OriginMatched || resp.Message == "" {
+		t.Fatalf("unrelated web host must stay incomplete: %+v", resp)
 	}
 }

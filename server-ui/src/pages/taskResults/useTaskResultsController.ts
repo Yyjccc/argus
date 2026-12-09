@@ -2,16 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App } from 'antd';
 import {
     getAssetFacets,
-    getAssetLineage,
     getAssets,
     getFingerprintGroups,
     getVulnFacets,
     getVulns,
-    listCrawlSiteCandidates,
-    listSensitiveFindings,
-    revealCredentialFinding,
 } from '../../services/api';
-import { getCurrentUserRole } from '../../utils/auth';
 import { getOptionalActiveProjectId } from '../../utils/session';
 import {
     DEFAULT_RESULT_PAGE_SIZE,
@@ -25,19 +20,25 @@ import {
     type ResultPageState,
     type ResultTabKey,
 } from '../../utils/taskResultTabs';
-import { showRevealedCredentialModal } from './TaskResultsDrawers';
+import { useFingerprintDetails } from './useFingerprintDetails';
+import { useTaskResultDrawers } from './useTaskResultDrawers';
 import {
     buildHostResolutionMaps,
     downloadTaskResultsCSV,
+    downloadScanWorkbook,
+    joinFilterValues,
+    getContentFindingsTotal,
+    getInfoFindingTotal,
     extractHostFromTarget,
     type VulnFilterField,
 } from './taskResultsHelpers';
 
 export function useTaskResultsController(taskId?: string) {
-    const { modal, message } = App.useApp();
+    const { message } = App.useApp();
     const [loading, setLoading] = useState(true);
     const [tabLoading, setTabLoading] = useState<Record<ResultTabKey, boolean>>({
         vulns: false,
+        info: false,
         assets: false,
         fingerprints: false,
         content: false,
@@ -47,35 +48,21 @@ export function useTaskResultsController(taskId?: string) {
     const [fingerprints, setFingerprints] = useState<API.FingerprintGroup[]>([]);
     const [vulnSort, setVulnSort] = useState<{ field?: string; order?: 'asc' | 'desc' }>({});
     const [vulnPagination, setVulnPagination] = useState<ResultPageState>(initialResultPageState);
+    const [infoPagination, setInfoPagination] = useState<ResultPageState>(initialResultPageState);
     const [assetPagination, setAssetPagination] = useState<ResultPageState>(initialResultPageState);
     const [fingerprintPagination, setFingerprintPagination] = useState<ResultPageState>(initialResultPageState);
     const [contentFindingsTotal, setContentFindingsTotal] = useState(0);
     const [fingerprintSearch, setFingerprintSearch] = useState('');
     const [fingerprintSource, setFingerprintSource] = useState<'' | FingerprintSource>('');
+    const fingerprintDetails = useFingerprintDetails(taskId, fingerprintSearch, fingerprintSource);
+    const { resetFingerprintDetails } = fingerprintDetails;
     const [assetKind, setAssetKind] = useState<AssetKind>('web');
     const [assetKindCounts, setAssetKindCounts] = useState<Record<AssetKind, number>>(emptyAssetKindCounts);
     const [assetTotal, setAssetTotal] = useState(0);
     const [assetResolutions, setAssetResolutions] = useState<API.AssetResolution[]>([]);
     const [activeTab, setActiveTab] = useState<ResultTabKey>('vulns');
-    const [selectedVuln, setSelectedVuln] = useState<API.Vulnerability | null>(null);
-    const [drawerOpen, setDrawerOpen] = useState(false);
-    const [lineageDrawerOpen, setLineageDrawerOpen] = useState(false);
-    const [lineageNodes, setLineageNodes] = useState<API.AssetLineageNode[]>([]);
-    const [lineageLoading, setLineageLoading] = useState(false);
-    const [lineageTitle, setLineageTitle] = useState('');
-
-    const isAdmin = getCurrentUserRole() === 'admin';
-    const revealCredential = useCallback(
-        async (findingId: string) => {
-            try {
-                const secret = await revealCredentialFinding(findingId);
-                showRevealedCredentialModal(modal, secret);
-            } catch (error) {
-                message.error(typeof error === 'string' ? error : '凭据揭示失败');
-            }
-        },
-        [modal, message],
-    );
+    const drawers = useTaskResultDrawers();
+    const { setDrawerOpen } = drawers;
 
     const [vulnSearch, setVulnSearch] = useState('');
     const [assetSearch, setAssetSearch] = useState('');
@@ -112,7 +99,8 @@ export function useTaskResultsController(taskId?: string) {
 
     const fetchVulnsPage = useCallback(
         async (page: number, pageSize: number, sortField?: string, sortOrder?: 'asc' | 'desc') => {
-            setTabBusy('vulns', true);
+            const viewKey = vulnSeverityViewRef.current;
+            setTabBusy(viewKey, true);
             try {
                 const projectId = getOptionalActiveProjectId();
                 const sort = sortField ?? vulnSortRef.current.field;
@@ -136,7 +124,8 @@ export function useTaskResultsController(taskId?: string) {
                     port: vulnPortFilterRef.current.join(',') || undefined,
                 });
                 setVulns(res.items || []);
-                setVulnPagination({
+                const setPage = viewKey === 'info' ? setInfoPagination : setVulnPagination;
+                setPage({
                     current: res.page || page,
                     pageSize: res.page_size || pageSize,
                     total: res.total || 0,
@@ -147,11 +136,17 @@ export function useTaskResultsController(taskId?: string) {
                 setVulns([]);
                 return 0;
             } finally {
-                setTabBusy('vulns', false);
+                setTabBusy(viewKey, false);
             }
         },
         [setTabBusy, taskId],
     );
+
+    const fetchInfoTotal = useCallback(async () => {
+        const total = await getInfoFindingTotal(taskId);
+        setInfoPagination((prev) => ({ ...prev, total }));
+        return total;
+    }, [taskId]);
 
     const fetchVulnFacets = useCallback(async () => {
         if (!taskId) return;
@@ -223,9 +218,9 @@ export function useTaskResultsController(taskId?: string) {
                     pageSize,
                     kind,
                     search: assetSearchRef.current || undefined,
-                    service: assetServiceFilterRef.current.join(',') || undefined,
-                    title: assetTitleFilterRef.current.join(',') || undefined,
-                    fingerprint: assetFingerprintFilterRef.current.join(',') || undefined,
+                    service: joinFilterValues(assetServiceFilterRef.current) || undefined,
+                    title: joinFilterValues(assetTitleFilterRef.current) || undefined,
+                    fingerprint: joinFilterValues(assetFingerprintFilterRef.current) || undefined,
                 });
                 const items = (res.items || []).filter((asset) => assetMatchesKind(asset.Protocol, kind));
                 setAssets(items);
@@ -268,38 +263,29 @@ export function useTaskResultsController(taskId?: string) {
                     pageSize: res.page_size || pageSize,
                     total: res.total || 0,
                 });
+                resetFingerprintDetails();
                 return res.total || 0;
             } catch (error) {
                 console.error('Failed to fetch fingerprints:', error);
                 setFingerprints([]);
                 setFingerprintStats(null);
+                resetFingerprintDetails();
                 return 0;
             } finally {
                 setTabBusy('fingerprints', false);
             }
         },
-        [setTabBusy, taskId],
+        [resetFingerprintDetails, setTabBusy, taskId],
     );
 
-    const fetchContentTotals = useCallback(async (): Promise<number> => {
-        try {
-            const projectId = getOptionalActiveProjectId();
-            const [crawl, sensitive] = await Promise.all([
-                listCrawlSiteCandidates({ taskId, projectId, page: 1, pageSize: 1 }),
-                listSensitiveFindings({ taskId, projectId, page: 1, pageSize: 1 }),
-            ]);
-            return (crawl?.total || 0) + (sensitive?.total || 0);
-        } catch (error) {
-            console.error('Failed to fetch content analysis totals:', error);
-            return 0;
-        }
-    }, [taskId]);
+    const fetchContentTotals = useCallback(() => getContentFindingsTotal(taskId), [taskId]);
 
     const fetchFirstPages = useCallback(async () => {
         setLoading(true);
         try {
-            const [vulnerabilityTotal, assetPage, fingerprintTotal, contentTotal] = await Promise.all([
+            const [vulnerabilityTotal, infoTotal, assetPage, fingerprintTotal, contentTotal] = await Promise.all([
                 fetchVulnsPage(1, DEFAULT_RESULT_PAGE_SIZE),
+                fetchInfoTotal(),
                 fetchAssetsPage(1, DEFAULT_RESULT_PAGE_SIZE, 'web'),
                 fetchFingerprintsPage(1, DEFAULT_RESULT_PAGE_SIZE),
                 fetchContentTotals(),
@@ -314,35 +300,48 @@ export function useTaskResultsController(taskId?: string) {
             }
             setAssetKind(nextKind);
             void fetchAssetFacets(nextKind);
-            setActiveTab(firstNonEmptyResultTab(vulnerabilityTotal, allAssets, fingerprintTotal, contentTotal));
+            const nextTab = firstNonEmptyResultTab(vulnerabilityTotal, allAssets, fingerprintTotal, contentTotal, infoTotal);
+            if (nextTab === 'info') {
+                vulnSeverityViewRef.current = 'info';
+                await fetchVulnsPage(1, DEFAULT_RESULT_PAGE_SIZE);
+                void fetchVulnFacets();
+            }
+            setActiveTab(nextTab);
         } finally {
             setLoading(false);
         }
-    }, [fetchAssetFacets, fetchAssetsPage, fetchContentTotals, fetchFingerprintsPage, fetchVulnFacets, fetchVulnsPage]);
+    }, [fetchAssetFacets, fetchAssetsPage, fetchContentTotals, fetchFingerprintsPage, fetchInfoTotal, fetchVulnFacets, fetchVulnsPage]);
 
     const fetchCurrentPages = useCallback(async () => {
         setLoading(true);
         try {
+            const vulnPage = (activeTab === 'info' ? infoPagination : vulnPagination);
+            if (activeTab === 'info') vulnSeverityViewRef.current = 'info';
+            else if (activeTab === 'vulns') vulnSeverityViewRef.current = 'vulns';
             const [, , , contentTotal] = await Promise.all([
-                fetchVulnsPage(vulnPagination.current, vulnPagination.pageSize),
+                fetchVulnsPage(vulnPage.current, vulnPage.pageSize),
                 fetchAssetsPage(assetPagination.current, assetPagination.pageSize, assetKind),
                 fetchFingerprintsPage(fingerprintPagination.current, fingerprintPagination.pageSize, fingerprintSearch, fingerprintSource),
                 fetchContentTotals(),
+                fetchInfoTotal(),
             ]);
             setContentFindingsTotal(contentTotal);
         } finally {
             setLoading(false);
         }
     }, [
+        activeTab,
         assetKind,
         assetPagination,
         fetchAssetsPage,
         fetchContentTotals,
         fetchFingerprintsPage,
+        fetchInfoTotal,
         fetchVulnsPage,
         fingerprintPagination,
         fingerprintSearch,
         fingerprintSource,
+        infoPagination,
         vulnPagination,
     ]);
 
@@ -361,6 +360,8 @@ export function useTaskResultsController(taskId?: string) {
         vulnSortRef.current = {};
         setVulnSort({});
         vulnSeverityViewRef.current = 'vulns';
+        setInfoPagination(initialResultPageState);
+        resetFingerprintDetails();
         vulnSeverityFilterRef.current = [];
         setVulnSeverityFilter([]);
         vulnPluginFilterRef.current = [];
@@ -378,7 +379,7 @@ export function useTaskResultsController(taskId?: string) {
         setFingerprintSource('');
         setFingerprintStats(null);
         setDrawerOpen(false);
-    }, [taskId]);
+    }, [resetFingerprintDetails, setDrawerOpen, taskId]);
 
     useEffect(() => {
         void fetchFirstPages();
@@ -403,6 +404,18 @@ export function useTaskResultsController(taskId?: string) {
         }
     };
 
+    const handleExportWorkbook = () => downloadScanWorkbook(taskId).catch(() => message.error('导出 Excel 失败'));
+
+    const changeResultTab = (next: ResultTabKey) => {
+        setActiveTab(next);
+        if (next === 'info' || next === 'vulns') {
+            vulnSeverityViewRef.current = next;
+            const page = next === 'info' ? infoPagination : vulnPagination;
+            void fetchVulnsPage(page.current || 1, page.pageSize || DEFAULT_RESULT_PAGE_SIZE);
+            void fetchVulnFacets();
+        }
+    };
+
     const handleViewAssets = (target: string) => {
         const host = extractHostFromTarget(target);
         assetSearchRef.current = host;
@@ -418,6 +431,7 @@ export function useTaskResultsController(taskId?: string) {
         setVulnSearch(host);
         setVulnPagination((prev) => ({ ...prev, current: 1 }));
         setActiveTab('vulns');
+        vulnSeverityViewRef.current = 'vulns';
         void fetchVulnsPage(1, vulnPagination.pageSize);
         void fetchVulnFacets();
     };
@@ -445,20 +459,26 @@ export function useTaskResultsController(taskId?: string) {
         void fetchAssetFacets(assetKind);
     };
 
+    const activeVulnPage = () => vulnSeverityViewRef.current === 'info' ? infoPagination : vulnPagination;
+    const resetActiveVulnPage = () => {
+        const setPage = vulnSeverityViewRef.current === 'info' ? setInfoPagination : setVulnPagination;
+        setPage((prev) => ({ ...prev, current: 1 }));
+    };
+
     const submitVulnSearch = (rawValue: string) => {
         const next = rawValue.trim();
         vulnSearchRef.current = next;
         setVulnSearch(next);
-        setVulnPagination((prev) => ({ ...prev, current: 1 }));
-        void fetchVulnsPage(1, vulnPagination.pageSize);
+        resetActiveVulnPage();
+        void fetchVulnsPage(1, activeVulnPage().pageSize);
         void fetchVulnFacets();
     };
 
     const clearVulnFilter = () => {
         vulnSearchRef.current = '';
         setVulnSearch('');
-        setVulnPagination((prev) => ({ ...prev, current: 1 }));
-        void fetchVulnsPage(1, vulnPagination.pageSize);
+        resetActiveVulnPage();
+        void fetchVulnsPage(1, activeVulnPage().pageSize);
         void fetchVulnFacets();
     };
 
@@ -479,8 +499,8 @@ export function useTaskResultsController(taskId?: string) {
     };
 
     const refreshVulnFilter = () => {
-        setVulnPagination((prev) => ({ ...prev, current: 1 }));
-        void fetchVulnsPage(1, vulnPagination.pageSize);
+        resetActiveVulnPage();
+        void fetchVulnsPage(1, activeVulnPage().pageSize);
         void fetchVulnFacets();
     };
 
@@ -511,8 +531,8 @@ export function useTaskResultsController(taskId?: string) {
             vulnAIStatusFilterRef.current = values;
             setVulnAIStatusFilter(values);
         }
-        setVulnPagination((prev) => ({ ...prev, current: 1 }));
-        void fetchVulnsPage(1, vulnPagination.pageSize);
+        resetActiveVulnPage();
+        void fetchVulnsPage(1, activeVulnPage().pageSize);
     };
 
     const handleVulnValuesSelect = (values: string[]) => {
@@ -520,16 +540,18 @@ export function useTaskResultsController(taskId?: string) {
         if (vulnFilterField === 'severity' && values.includes('info')) {
             clearVulnDimensions();
             vulnSeverityViewRef.current = 'info';
+            setActiveTab('info');
             refreshVulnFilter();
             return;
         }
+        if (activeTab === 'info') setActiveTab('vulns');
         vulnSeverityViewRef.current = 'vulns';
         handleVulnFilterChange(vulnFilterField, values);
     };
 
     const resetAllVulnFilters = () => {
         clearVulnDimensions();
-        vulnSeverityViewRef.current = 'vulns';
+        vulnSeverityViewRef.current = activeTab === 'info' ? 'info' : 'vulns';
         refreshVulnFilter();
     };
 
@@ -538,8 +560,8 @@ export function useTaskResultsController(taskId?: string) {
         const next = [...vulnPluginFilterRef.current, `!${plugin}`];
         vulnPluginFilterRef.current = next;
         setVulnPluginFilter(next);
-        setVulnPagination((prev) => ({ ...prev, current: 1 }));
-        void fetchVulnsPage(1, vulnPagination.pageSize);
+        resetActiveVulnPage();
+        void fetchVulnsPage(1, activeVulnPage().pageSize);
     };
 
     const handleVulnSortAndPageChange = (page: number, pageSize: number, sortField?: string, sortOrder?: 'asc' | 'desc') => {
@@ -547,6 +569,10 @@ export function useTaskResultsController(taskId?: string) {
         setVulnSort(nextSort);
         vulnSortRef.current = nextSort;
         void fetchVulnsPage(page, pageSize, sortField, sortOrder);
+    };
+
+    const refetchAssetsAtCurrentPage = () => {
+        void fetchAssetsPage(assetPagination.current || 1, assetPagination.pageSize || DEFAULT_RESULT_PAGE_SIZE, assetKind);
     };
 
     const handleAssetFilterChange = (dimension: 'service' | 'fingerprint', values: string[]) => {
@@ -559,8 +585,7 @@ export function useTaskResultsController(taskId?: string) {
             assetFingerprintFilterRef.current = next;
             setAssetFingerprintFilter(next);
         }
-        setAssetPagination((prev) => ({ ...prev, current: 1 }));
-        void fetchAssetsPage(1, assetPagination.pageSize || DEFAULT_RESULT_PAGE_SIZE, assetKind);
+        refetchAssetsAtCurrentPage();
     };
 
     const addAssetExclude = (dimension: 'title' | 'fingerprint', rawValue: string) => {
@@ -573,8 +598,7 @@ export function useTaskResultsController(taskId?: string) {
         const next = [...ref.current, excluded];
         ref.current = next;
         set(next);
-        setAssetPagination((prev) => ({ ...prev, current: 1 }));
-        void fetchAssetsPage(1, assetPagination.pageSize || DEFAULT_RESULT_PAGE_SIZE, assetKind);
+        refetchAssetsAtCurrentPage();
     };
 
     const removeAssetFilterValue = (dimension: 'service' | 'title' | 'fingerprint', value: string) => {
@@ -591,28 +615,11 @@ export function useTaskResultsController(taskId?: string) {
             assetFingerprintFilterRef.current = next;
             setAssetFingerprintFilter(next);
         }
-        setAssetPagination((prev) => ({ ...prev, current: 1 }));
-        void fetchAssetsPage(1, assetPagination.pageSize || DEFAULT_RESULT_PAGE_SIZE, assetKind);
-    };
-
-    const openAssetLineage = async (asset: API.Asset) => {
-        const projectId = getOptionalActiveProjectId();
-        if (!projectId) return;
-        setLineageTitle(asset.Target);
-        setLineageNodes([]);
-        setLineageDrawerOpen(true);
-        setLineageLoading(true);
-        try {
-            const res = await getAssetLineage(projectId, asset.ID);
-            setLineageNodes(res.nodes || []);
-        } catch {
-            setLineageNodes([]);
-        } finally {
-            setLineageLoading(false);
-        }
+        refetchAssetsAtCurrentPage();
     };
 
     return {
+        ...drawers,
         loading,
         tabLoading,
         vulns,
@@ -620,6 +627,7 @@ export function useTaskResultsController(taskId?: string) {
         fingerprints,
         vulnSort,
         vulnPagination,
+        infoPagination,
         assetPagination,
         fingerprintPagination,
         contentFindingsTotal,
@@ -630,13 +638,6 @@ export function useTaskResultsController(taskId?: string) {
         assetKindCounts,
         assetTotal,
         activeTab,
-        selectedVuln,
-        drawerOpen,
-        lineageDrawerOpen,
-        lineageNodes,
-        lineageLoading,
-        lineageTitle,
-        isAdmin,
         vulnSearch,
         assetSearch,
         vulnFilterField,
@@ -654,9 +655,6 @@ export function useTaskResultsController(taskId?: string) {
         ipToDomains,
         domainToIPs,
         setActiveTab,
-        setSelectedVuln,
-        setDrawerOpen,
-        setLineageDrawerOpen,
         setVulnSearch,
         setAssetSearch,
         setFingerprintSearch,
@@ -667,8 +665,10 @@ export function useTaskResultsController(taskId?: string) {
         fetchAssetFacets,
         fetchFingerprintsPage,
         fetchCurrentPages,
-        revealCredential,
         handleExport,
+        handleExportWorkbook,
+        changeResultTab,
+        fingerprintDetails,
         handleViewAssets,
         handleViewVulns,
         submitAssetSearch,
@@ -683,6 +683,5 @@ export function useTaskResultsController(taskId?: string) {
         handleAssetFilterChange,
         addAssetExclude,
         removeAssetFilterValue,
-        openAssetLineage,
     };
 }

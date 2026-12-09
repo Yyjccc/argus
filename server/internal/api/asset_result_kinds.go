@@ -37,13 +37,14 @@ type assetResolution struct {
 }
 
 type assetResultStats struct {
-	Total       int64             `json:"total"`
-	Web         int64             `json:"web"`
-	HostPort    int64             `json:"host_port"`
-	Domain      int64             `json:"domain"`
-	Resolution  int64             `json:"resolution"`
-	Other       int64             `json:"other"`
-	Resolutions []assetResolution `json:"resolutions,omitempty"`
+	Total           int64             `json:"total"`
+	Web             int64             `json:"web"`
+	WebObservations int64             `json:"web_observations"`
+	HostPort        int64             `json:"host_port"`
+	Domain          int64             `json:"domain"`
+	Resolution      int64             `json:"resolution"`
+	Other           int64             `json:"other"`
+	Resolutions     []assetResolution `json:"resolutions,omitempty"`
 }
 
 func knownAssetKindProtocols() []string {
@@ -99,14 +100,15 @@ func collectAssetResultStats(query *gorm.DB) (assetResultStats, error) {
 		return stats, nil
 	}
 	var rows []struct {
-		Protocol string `gorm:"column:protocol"`
-		Cnt      int64  `gorm:"column:cnt"`
+		Protocol    string `gorm:"column:protocol"`
+		TaintStatus string `gorm:"column:taint_status"`
+		Cnt         int64  `gorm:"column:cnt"`
 	}
 	// 去掉列表查询上的 created_at 排序，避免 PostgreSQL GROUP BY 失败。
 	if err := withoutQueryOrder(query).
 		Model(&db.Asset{}).
-		Select("protocol, count(*) as cnt").
-		Group("protocol").
+		Select("protocol, coalesce(taint_status, '') as taint_status, count(*) as cnt").
+		Group("protocol, coalesce(taint_status, '')").
 		Order("protocol").
 		Scan(&rows).Error; err != nil {
 		return stats, err
@@ -115,7 +117,11 @@ func collectAssetResultStats(query *gorm.DB) (assetResultStats, error) {
 		stats.Total += row.Cnt
 		switch assetKindForProtocol(row.Protocol) {
 		case assetKindWeb:
-			stats.Web += row.Cnt
+			if strings.TrimSpace(row.TaintStatus) == "" {
+				stats.Web += row.Cnt
+			} else {
+				stats.WebObservations += row.Cnt
+			}
 		case assetKindHostPort:
 			stats.HostPort += row.Cnt
 		case assetKindDomain:

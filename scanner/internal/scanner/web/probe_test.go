@@ -46,6 +46,28 @@ func TestURLCallbackEmitsPassiveFingersForDisplay(t *testing.T) {
 	}
 }
 
+func TestURLCallbackEmitsEvidenceHashes(t *testing.T) {
+	var emitted []structs.OutputMessage
+	rt := NewRuntime(map[string]structs.URLEntity{}, &sync.Mutex{}, nil, nil, nil, nil, nil, nil, map[string][]string{}, &sync.Mutex{}, func(msg structs.OutputMessage) {
+		emitted = append(emitted, msg)
+	})
+	rt.URLCallback(runner.Result{
+		URL: "https://example.com:8443/", Scheme: "https", Host: "example.com", Port: "8443", Path: "/",
+		StatusCode: 400, ContentLength: 158, FavIconMMH3: "-12345",
+		Hashes: map[string]interface{}{"body_sha256": "body-sha256", "header_sha256": "header-sha256"},
+		TLSData: &clients.Response{CertificateResponse: &clients.CertificateResponse{
+			FingerprintHash: clients.CertificateResponseFingerprintHash{SHA256: "cert-sha256"},
+		}},
+	})
+	if len(emitted) != 1 {
+		t.Fatalf("emitted = %#v", emitted)
+	}
+	web := emitted[0].Web
+	if web.BodySHA256 != "body-sha256" || web.HeaderSHA256 != "header-sha256" || web.FavIconMMH3 != "-12345" || web.CertSHA256 != "cert-sha256" {
+		t.Fatalf("web evidence = %#v", web)
+	}
+}
+
 func TestURLCallbackEmitsSizeAndRedirect(t *testing.T) {
 	var emitted []structs.OutputMessage
 	rt := NewRuntime(map[string]structs.URLEntity{}, &sync.Mutex{}, nil, nil, nil, nil, nil, nil, map[string][]string{}, &sync.Mutex{}, func(msg structs.OutputMessage) {
@@ -89,8 +111,9 @@ func TestURLCallbackEmitsCertificate(t *testing.T) {
 		ContentLength: 12,
 		TLSData: &clients.Response{
 			CertificateResponse: &clients.CertificateResponse{
-				SubjectAN: []string{"intranet.local", "10.0.0.8"},
-				IssuerOrg: []string{"ExampleCA"},
+				SubjectAN:       []string{"intranet.local", "10.0.0.8"},
+				IssuerOrg:       []string{"ExampleCA"},
+				FingerprintHash: clients.CertificateResponseFingerprintHash{SHA256: "cert-sha256"},
 			},
 		},
 		Hashes: map[string]interface{}{"body_md5": "body-1", "header_md5": "header-1"},
@@ -100,6 +123,9 @@ func TestURLCallbackEmitsCertificate(t *testing.T) {
 	}
 	if emitted[0].Web.Cert != "CN=intranet.local SAN=10.0.0.8 issuer=ExampleCA" {
 		t.Fatalf("cert = %q", emitted[0].Web.Cert)
+	}
+	if emitted[0].Web.CertSHA256 != "cert-sha256" {
+		t.Fatalf("cert sha256 = %q", emitted[0].Web.CertSHA256)
 	}
 }
 

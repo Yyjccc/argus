@@ -99,12 +99,12 @@ export default function ProjectDataImportModal({ open, onClose, mergeProjectId, 
                 }}
                 showUploadList={false}
                 disabled={uploading}
-                accept=".gz"
+                accept=".gz,.xlsx"
                 maxCount={1}
             >
                 <p className="ant-upload-drag-icon"><InboxOutlined /></p>
-                <p className="ant-upload-text">{file ? file.name : '点击或拖拽上传 .argus.json.gz 文件'}</p>
-                <p className="ant-upload-hint">仅支持本平台导出的项目数据包，单个文件最大 512MB</p>
+                <p className="ant-upload-text">{file ? file.name : '点击或拖拽上传 .argus.json.gz 或扫描结果 .xlsx'}</p>
+                <p className="ant-upload-hint">支持本平台导出的项目数据包（.argus.json.gz）和扫描结果工作簿（.xlsx），单个文件最大 512MB</p>
             </Upload.Dragger>
             {uploading && <Progress percent={progress} style={{ marginTop: 12 }} />}
             {error && <Alert type="error" message={error} style={{ marginTop: 12 }} showIcon />}

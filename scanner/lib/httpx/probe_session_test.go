@@ -348,8 +348,9 @@ func TestProbeSessionLocationConsumesRemainingBudget(t *testing.T) {
 	session := NewProbeSession(context.Background(), 2)
 	defer session.Close()
 	started := time.Now()
+	// The first call now follows Location synchronously and consumes the
+	// remaining deadline itself; a later explicit pass must not reset it.
 	session.CallHTTPx([]string{server.URL}, func(runner.Result) {}, "", 1)
-	time.Sleep(1500 * time.Millisecond)
 	session.CallHTTPxFollowHostRedirects([]string{server.URL + "/hang"}, func(runner.Result) {}, "", 1)
 	require.Less(t, time.Since(started), 3*time.Second, "same-origin Location must not receive a fresh target timeout")
 	require.ErrorIs(t, session.Err(), context.DeadlineExceeded)

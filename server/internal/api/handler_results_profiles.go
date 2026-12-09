@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -149,219 +148,23 @@ func extractHost(target string) string {
 }
 
 func getProfiles(c *gin.Context) {
-	tenantID := currentTenantID(c)
-	page := 1
-	pageSize := 20
-	if p := c.Query("page"); p != "" {
-		if v, err := strconv.Atoi(p); err == nil && v > 0 {
-			page = v
-		}
-	}
-	if ps := c.Query("page_size"); ps != "" {
-		if v, err := strconv.Atoi(ps); err == nil && v > 0 && v <= 200 {
-			pageSize = v
-		}
-	}
-
-	// 步骤 1: 获取所有去重 target 值用于提取 host
-	var allTargets []string
-	tq := db.DB.Model(&db.Asset{}).Select("DISTINCT target")
-	if tenantID != "" {
-		tq = tq.Where("tenant_id = ?", tenantID)
-	}
-	tq, _ = applyProjectScope(c, tq, "project_id")
-	if search := c.Query("search"); search != "" {
-		tq = tq.Where("target LIKE ?", "%"+search+"%")
-	}
-	tq.Pluck("target", &allTargets)
-
-	// 步骤 2: 在 Go 层按 host 聚合, 建立 host → targets 映射
-	hostTargetsMap := make(map[string][]string)
-	for _, t := range allTargets {
-		h := extractHost(t)
-		hostTargetsMap[h] = append(hostTargetsMap[h], t)
-	}
-
-	// 收集所有 host 并排序
-	allHosts := make([]string, 0, len(hostTargetsMap))
-	for h := range hostTargetsMap {
-		allHosts = append(allHosts, h)
-	}
-	sort.Strings(allHosts)
-
-	totalHosts := len(allHosts)
-
-	// 分页
-	start := (page - 1) * pageSize
-	if start >= totalHosts {
-		c.JSON(http.StatusOK, gin.H{"data": []HostProfile{}, "page": page, "page_size": pageSize, "total": totalHosts})
+	groupBy, ok := parseProfileGroupBy(c.Query("group_by"))
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported group_by"})
 		return
 	}
-	end := start + pageSize
-	if end > totalHosts {
-		end = totalHosts
+	switch groupBy {
+	case profileGroupVuln:
+		getProfileVulnGroups(c)
+	case profileGroupFingerprint:
+		getProfileFingerprintGroups(c)
+	case profileGroupWeb:
+		getProfileWebGroups(c)
+	case profileGroupPort:
+		getProfilePortGroups(c)
+	default:
+		getProfileHostGroups(c)
 	}
-	pagedHosts := allHosts[start:end]
-
-	// 收集当前页所有 host 对应的 targets
-	var pagedTargets []string
-	for _, h := range pagedHosts {
-		pagedTargets = append(pagedTargets, hostTargetsMap[h]...)
-	}
-	if len(pagedTargets) == 0 {
-		c.JSON(http.StatusOK, gin.H{"data": []HostProfile{}, "page": page, "page_size": pageSize, "total": totalHosts})
-		return
-	}
-
-	// 步骤 3: 批量查询关联数据（含租户隔离 + 项目隔离），限制单页详情数量避免 OOM
-	const profileDetailLimit = 1000
-
-	type targetCount struct {
-		Target string
-		Count  int64
-	}
-
-	countByTarget := func(model interface{}, targets []string) map[string]int64 {
-		q := db.DB.Model(model).Select("target, COUNT(*) as count").Where("target IN ?", targets)
-		if tenantID != "" {
-			q = q.Where("tenant_id = ?", tenantID)
-		}
-		q, _ = applyProjectScope(c, q, "project_id")
-		var rows []targetCount
-		if err := q.Group("target").Scan(&rows).Error; err != nil {
-			log.Printf("[Profiles] failed to count targets for %T: %v", model, err)
-			return map[string]int64{}
-		}
-		m := make(map[string]int64, len(rows))
-		for _, r := range rows {
-			m[r.Target] = r.Count
-		}
-		return m
-	}
-
-	assetCounts := countByTarget(&db.Asset{}, pagedTargets)
-	fpCounts := countByTarget(&db.FingerprintHit{}, pagedTargets)
-	vulnCounts := countByTarget(&db.Vulnerability{}, pagedTargets)
-
-	var assets []db.Asset
-	assocQ := db.DB.Where("target IN ?", pagedTargets)
-	if tenantID != "" {
-		assocQ = assocQ.Where("tenant_id = ?", tenantID)
-	}
-	assocQ, _ = applyProjectScope(c, assocQ, "project_id")
-	assocQ.Order("created_at desc").Limit(profileDetailLimit).Find(&assets)
-
-	var fps []db.FingerprintHit
-	fpQ := db.DB.Where("target IN ?", pagedTargets)
-	if tenantID != "" {
-		fpQ = fpQ.Where("tenant_id = ?", tenantID)
-	}
-	fpQ, _ = applyProjectScope(c, fpQ, "project_id")
-	fpQ.Order("created_at desc").Limit(profileDetailLimit).Find(&fps)
-
-	var vulns []db.Vulnerability
-	vulnQ := db.DB.Where("target IN ?", pagedTargets)
-	if tenantID != "" {
-		vulnQ = vulnQ.Where("tenant_id = ?", tenantID)
-	}
-	vulnQ, _ = applyProjectScope(c, vulnQ, "project_id")
-	vulnQ.Order("created_at desc").Limit(profileDetailLimit).Find(&vulns)
-
-	// 步骤 4: 按 host 聚合
-	profiles := make([]HostProfile, 0, len(pagedHosts))
-	for _, host := range pagedHosts {
-		hp := HostProfile{Host: host}
-		targets := hostTargetsMap[host]
-		targetSet := make(map[string]bool, len(targets))
-		for _, t := range targets {
-			targetSet[t] = true
-			if c, ok := assetCounts[t]; ok {
-				hp.AssetCount += c
-			}
-			if c, ok := fpCounts[t]; ok {
-				hp.FingerprintCount += c
-			}
-			if c, ok := vulnCounts[t]; ok {
-				hp.VulnCount += c
-			}
-		}
-
-		// 聚合端口信息：按端口号跨阶段合并（同一 ip:port 的 PortScan/Nmap/Web 行合成一行）
-		portByNum := make(map[int]*PortInfo)
-		var portOrder []int
-		for _, a := range assets {
-			if !targetSet[a.Target] {
-				continue
-			}
-			hp.Assets = append(hp.Assets, a)
-
-			resolvedPort := resolvePortForAsset(a)
-			if resolvedPort == 0 {
-				continue
-			}
-
-			transport, statusCode := parseService(a)
-			info, exists := portByNum[resolvedPort]
-			if !exists {
-				info = &PortInfo{Port: resolvedPort, Transport: transport, Service: a.Service, StatusCode: statusCode, Title: a.Title, URL: a.URL}
-				portByNum[resolvedPort] = info
-				portOrder = append(portOrder, resolvedPort)
-			} else {
-				// Title/URL 取带 URL 的（Web）行；Service 取质量更高者；状态码优先非零。
-				if a.URL != "" {
-					if info.URL == "" || info.Title == "" {
-						if a.Title != "" {
-							info.Title = a.Title
-						}
-						info.URL = a.URL
-					}
-				} else if info.Title == "" && a.Title != "" {
-					info.Title = a.Title
-				}
-				if serviceRank(a.Service) > serviceRank(info.Service) {
-					info.Service = a.Service
-				}
-				if info.StatusCode == 0 && statusCode != 0 {
-					info.StatusCode = statusCode
-					if info.Transport == "" || info.Transport == "tcp" {
-						info.Transport = transport
-					}
-				}
-			}
-			// Stages 去重保序、AssetIDs 收集（一行资产只记一次）
-			stageSeen := false
-			for _, s := range info.Stages {
-				if s == a.Protocol {
-					stageSeen = true
-					break
-				}
-			}
-			if !stageSeen {
-				info.Stages = append(info.Stages, a.Protocol)
-			}
-			info.AssetIDs = append(info.AssetIDs, a.ID)
-		}
-		for _, p := range portOrder {
-			hp.Ports = append(hp.Ports, *portByNum[p])
-		}
-
-		for _, f := range fps {
-			if targetSet[f.Target] {
-				hp.Fingerprints = append(hp.Fingerprints, f)
-			}
-		}
-		for _, v := range vulns {
-			if targetSet[v.Target] {
-				hp.Vulns = append(hp.Vulns, v)
-			}
-		}
-
-		// 端口排序
-		sort.Slice(hp.Ports, func(i, j int) bool { return hp.Ports[i].Port < hp.Ports[j].Port })
-		profiles = append(profiles, hp)
-	}
-
-	c.JSON(http.StatusOK, gin.H{"data": profiles, "page": page, "page_size": pageSize, "total": totalHosts})
 }
 
 func exportVulns(c *gin.Context) {
@@ -541,7 +344,11 @@ func recordReportExport(c *gin.Context, tenantID, reportType, fileName string, c
 		return
 	}
 	now := time.Now().UTC()
-	key := fmt.Sprintf("reports/%s/%s-%s.csv", tenantID, reportType, now.Format("20060102T150405Z"))
+	format := "csv"
+	if strings.HasSuffix(strings.ToLower(fileName), ".xlsx") {
+		format = "xlsx"
+	}
+	key := fmt.Sprintf("reports/%s/%s-%s.%s", tenantID, reportType, now.Format("20060102T150405Z"), format)
 	obj, err := store.Put(c.Request.Context(), key, bytes.NewReader(content))
 	if err != nil {
 		log.Printf("[Report] failed to persist export %s: %v", key, err)
@@ -552,7 +359,7 @@ func recordReportExport(c *gin.Context, tenantID, reportType, fileName string, c
 		ProjectID: strings.TrimSpace(c.Query("project_id")),
 		Name:      fileName,
 		Type:      reportType,
-		Format:    "csv",
+		Format:    format,
 		FileURL:   "local://" + obj.Key,
 		Status:    "ready",
 		CreatedBy: currentUserID(c),

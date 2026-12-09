@@ -1627,7 +1627,7 @@ retry:
 	}
 
 	var faviconMMH3, faviconPath string
-	if scanopts.Favicon {
+	if scanopts.Favicon && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		var err error
 		faviconMMH3, faviconPath, err = r.handleFaviconHash(hp, req, resp)
 		if err == nil {
@@ -1863,6 +1863,22 @@ retry:
 }
 
 func (r *Runner) handleFaviconHash(hp *httpx.HTTPX, req *retryablehttp.Request, currentResp *httpx.Response) (string, string, error) {
+	// Auxiliary icon work must not consume the primary response's remaining
+	// deadline or mutate its URL. Do not increase the original target budget.
+	budget := time.Second
+	if deadline, ok := req.Context().Deadline(); ok {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return "", "", context.DeadlineExceeded
+		}
+		if remaining/4 < budget {
+			budget = remaining / 4
+		}
+	}
+	iconCtx, cancel := context.WithTimeout(req.Context(), budget)
+	defer cancel()
+	req = req.Clone(iconCtx)
+	origin := *req.Request.URL
 	// Check if current URI is ending with .ico => use current body without additional requests
 	if path.Ext(req.URL.Path) == ".ico" {
 		hash, err := r.calculateFaviconHashWithRaw(currentResp.Data)
@@ -1885,6 +1901,9 @@ func (r *Runner) handleFaviconHash(hp *httpx.HTTPX, req *retryablehttp.Request, 
 			return "", "", err
 		}
 		if URL.IsAbs() {
+			if !sameFaviconEndpoint(req.Request.URL, URL.URL) {
+				return "", "", errors.New("favicon outside original endpoint")
+			}
 			req.SetURL(URL)
 			faviconPath = ""
 		} else {
@@ -1896,6 +1915,9 @@ func (r *Runner) handleFaviconHash(hp *httpx.HTTPX, req *retryablehttp.Request, 
 		if err != nil {
 			return "", "", errorutil.NewWithTag("favicon", "failed to add %v to url got %v", faviconPath, err)
 		}
+	}
+	if !sameFaviconEndpoint(&origin, req.Request.URL) {
+		return "", "", errors.New("favicon outside original endpoint")
 	}
 	resp, err := hp.Do(req, httpx.UnsafeOptions{})
 	if err != nil {
@@ -2089,4 +2111,20 @@ func normalizeHeaders(headers map[string][]string) map[string]interface{} {
 		normalized[strings.ReplaceAll(strings.ToLower(k), "-", "_")] = strings.Join(v, ", ")
 	}
 	return normalized
+}
+
+func sameFaviconEndpoint(a, b *url.URL) bool {
+	if a == nil || b == nil || b.User != nil || !strings.EqualFold(a.Scheme, b.Scheme) || !strings.EqualFold(a.Hostname(), b.Hostname()) {
+		return false
+	}
+	port := func(u *url.URL) string {
+		if u.Port() != "" {
+			return u.Port()
+		}
+		if u.Scheme == "https" {
+			return "443"
+		}
+		return "80"
+	}
+	return port(a) == port(b)
 }

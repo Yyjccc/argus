@@ -115,6 +115,30 @@ func TestExecuteSentinelEventBackoff(t *testing.T) {
 	}
 }
 
+func TestExecuteSentinelEventTenantIsolated(t *testing.T) {
+	store := setupSentinelAPIDB(t)
+	ev := seedSentinelEvent(t, store, nil)
+	ctx, recorder := newTenantContextWithRole(http.MethodPost, "/sentinel/events/1/execute", "operator", "1")
+	ctx.Set("tenant", "other-tenant")
+	ctx.Params = gin.Params{{Key: "id", Value: "1"}}
+	executeSentinelEvent(ctx)
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("cross-tenant execute expected 404, got %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	var reloaded db.EgressBanEvent
+	if err := store.First(&reloaded, ev.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Status != sentinel.EventOpen {
+		t.Fatalf("cross-tenant execute changed event: %+v", reloaded)
+	}
+	var bans int64
+	store.Model(&db.NodeBan{}).Count(&bans)
+	if bans != 0 {
+		t.Fatalf("cross-tenant execute created %d ban rows", bans)
+	}
+}
+
 func TestExecuteSentinelEventNotFound(t *testing.T) {
 	store := setupSentinelAPIDB(t)
 	_ = store

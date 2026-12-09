@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/TokEat/argus/server/internal/db"
@@ -77,24 +78,34 @@ func RunExecuteTick(ctx context.Context, store *gorm.DB, pusher TaskPusher, auto
 // operator identifies who confirmed; forceAction overrides the AI suggestion
 // when non-empty. Events already executed are rejected.
 func (e *Executor) ExecuteByID(ctx context.Context, eventID uint, operator, forceAction string) (*db.EgressBanEvent, error) {
-	return e.ExecuteByIDForTenant(ctx, "", eventID, operator, forceAction)
+	return e.executeByID(ctx, eventID, "", operator, forceAction)
 }
 
-// ExecuteByIDForTenant executes an open Sentinel event while enforcing tenant isolation
-// whenever tenantID is non-empty.
+// ExecuteByIDForTenant is the API entry point. Object-level authorization is
+// enforced in the query itself; a global auto-increment ID is not a grant.
 func (e *Executor) ExecuteByIDForTenant(ctx context.Context, tenantID string, eventID uint, operator, forceAction string) (*db.EgressBanEvent, error) {
-	var ev db.EgressBanEvent
-	q := e.DB.Where("id = ?", eventID)
-	if tenantID != "" {
-		q = q.Where("tenant_id = ?", tenantID)
+	if strings.TrimSpace(tenantID) == "" {
+		return nil, gorm.ErrRecordNotFound
 	}
-	if err := q.First(&ev).Error; err != nil {
+	return e.executeByID(ctx, eventID, tenantID, operator, forceAction)
+}
+
+func (e *Executor) executeByID(ctx context.Context, eventID uint, tenantID, operator, forceAction string) (*db.EgressBanEvent, error) {
+	var ev db.EgressBanEvent
+	query := e.DB.Where("id = ?", eventID)
+	if tenantID != "" {
+		query = query.Where("tenant_id = ?", tenantID)
+	}
+	if err := query.First(&ev).Error; err != nil {
 		return nil, err
 	}
 	if ev.Status != EventOpen {
 		return nil, ErrEventNotActionable
 	}
 	if forceAction != "" {
+		if _, ok := validActions[forceAction]; !ok {
+			return nil, fmt.Errorf("invalid sentinel action %q", forceAction)
+		}
 		ev.RecommendedAction = forceAction
 	}
 	_, err := e.execute(ctx, &ev, operator)
@@ -102,11 +113,7 @@ func (e *Executor) ExecuteByIDForTenant(ctx context.Context, tenantID string, ev
 		return nil, err
 	}
 	var fresh db.EgressBanEvent
-	reload := e.DB.Where("id = ?", eventID)
-	if tenantID != "" {
-		reload = reload.Where("tenant_id = ?", tenantID)
-	}
-	if err := reload.First(&fresh).Error; err != nil {
+	if err := e.DB.Where("id = ? AND tenant_id = ?", eventID, ev.TenantID).First(&fresh).Error; err != nil {
 		return nil, err
 	}
 	return &fresh, nil
@@ -134,6 +141,15 @@ func (e *Executor) execute(ctx context.Context, ev *db.EgressBanEvent, operator 
 		} else {
 			return false, e.markExecuted(ev, operator, fmt.Sprintf("flagged %d findings", n))
 		}
+	case action == ActionQuarantineAssets:
+		if operator == "sentinel-auto" && ev.Confidence < minAutoQuarantineConfidence {
+			return true, nil // low-confidence AI reviews require human confirmation
+		}
+		if n, err := e.quarantineAssets(ev); err != nil {
+			return false, err
+		} else {
+			return false, e.markExecuted(ev, operator, fmt.Sprintf("quarantined %d web observations", n))
+		}
 	case action == ActionRescanOtherNode:
 		if !e.Opts.AutoExecute && operator == "sentinel-auto" {
 			return true, nil // gated: await human confirm
@@ -158,9 +174,9 @@ func (e *Executor) markExecuted(ev *db.EgressBanEvent, operator, note string) er
 	res := e.DB.Model(&db.EgressBanEvent{}).
 		Where("id = ? AND status = ?", ev.ID, EventOpen).
 		Updates(map[string]interface{}{
-			"status":      EventExecuted,
-			"executed_at": now,
-			"executed_by": operator,
+			"status":        EventExecuted,
+			"executed_at":   now,
+			"executed_by":   operator,
 			"action_reason": gorm.Expr("action_reason || ?", "\n[executed "+now.Format(time.RFC3339)+" by "+operator+"] "+note),
 		})
 	if res.Error != nil {
@@ -229,13 +245,16 @@ func (e *Executor) flagFindings(ev *db.EgressBanEvent) (int64, error) {
 	if ev.Host == "" {
 		return 0, nil
 	}
-	res := e.DB.Model(&db.Vulnerability{}).
+	query := e.DB.Model(&db.Vulnerability{}).
 		Where("tenant_id = ? AND (target = ? OR target LIKE ? OR target LIKE ?)",
-			ev.TenantID, ev.Host, ev.Host+":%", "%://"+ev.Host+"/%").
-		Updates(map[string]interface{}{
-			"taint_status": TaintSuspectWAF,
-			"taint_reason": "sentinel: 同主机多端口响应一致，疑似 WAF/catch-all 拦截页（event " + itoa(ev.ID) + "）",
-		})
+			ev.TenantID, ev.Host, ev.Host+":%", "%://"+ev.Host+":%")
+	if ev.ProjectID != "" {
+		query = query.Where("project_id = ?", ev.ProjectID)
+	}
+	res := query.Updates(map[string]interface{}{
+		"taint_status": TaintSuspectWAF,
+		"taint_reason": "sentinel: 同主机多端口响应一致，疑似 WAF/catch-all 拦截页（event " + itoa(ev.ID) + "）",
+	})
 	if res.Error != nil {
 		return 0, res.Error
 	}
@@ -250,6 +269,9 @@ func (e *Executor) flagFindings(ev *db.EgressBanEvent) (int64, error) {
 // egress. When no clean egress exists it falls back to a backoff and reports
 // that in the note.
 func (e *Executor) rescanOtherNode(ctx context.Context, ev *db.EgressBanEvent) (string, error) {
+	if ev == nil || strings.TrimSpace(ev.AgentID) == "" {
+		return "", errors.New("rescan requires a specific suspect agent")
+	}
 	sub, err := e.findRescanSubTask(ev)
 	if err != nil {
 		e.recordBan(ev)
@@ -267,6 +289,7 @@ func (e *Executor) rescanOtherNode(ctx context.Context, ev *db.EgressBanEvent) (
 	err = e.DB.Transaction(func(tx *gorm.DB) error {
 		next, ok, err := db.AppendSubTaskAttemptTx(tx, sub, db.AttemptRetryOptions{
 			Trigger:              TriggerEgressBanRecovery,
+			FailureReason:        fmt.Sprintf("sentinel event %d: suspected egress ban on %s", ev.ID, ev.AgentID),
 			UseCurrentTaskConfig: true,
 			AllowTerminalRoot:    true,
 			AllowControlledBatch: true,
@@ -375,7 +398,7 @@ func (e *Executor) pickCleanAgent(ev *db.EgressBanEvent) (string, error) {
 
 	q := scopedSentinelTenantFilter(e.DB.Model(&db.Node{}), ev.TenantID).
 		Select("agent_id").
-		Where("(status = '' OR status = 'Alive' OR status IS NULL)")
+		Where("tenant_id = ? AND (status = '' OR status = 'Alive' OR status IS NULL)", ev.TenantID)
 	if len(bannedAgents) > 0 {
 		q = q.Where("agent_id NOT IN ?", bannedAgents)
 	}

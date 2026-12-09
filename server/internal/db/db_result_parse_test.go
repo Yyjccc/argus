@@ -72,6 +72,25 @@ func TestAddResultAsyncRoutesActiveFingerprintWithoutCreatingVulnerability(t *te
 	}
 }
 
+func TestAddResultAsyncPreservesWebSentinelEvidence(t *testing.T) {
+	drainResultBuffers(t)
+	taskOwnerCache.Store("task-web-evidence", &taskOwnerEntry{ProjectID: "project-a", TenantID: "tenant-a", RootTaskID: "root-a"})
+	AddResultAsync("task-web-evidence", "Web", `{"type":"Web","uri":"https://www.example.test:8443/login","source":"192.0.2.10:8443","web":{"status":"200","title":"Cloud","cert":"CN=frontend","body_sha256":"body-sha","body_simhash":"12345","cert_sha256":"cert-sha","body_preview":"welcome <num>"}}`)
+	select {
+	case asset := <-assetBuffer:
+		if asset.Target != "https://www.example.test:8443" || asset.Source != "192.0.2.10:8443" || asset.CertSubject != "CN=frontend" {
+			t.Fatalf("web lineage/certificate lost: %+v", asset)
+		}
+		for _, field := range []string{"body_sha256", "body_simhash", "cert_sha256", "body_preview"} {
+			if !strings.Contains(asset.Tags, field) {
+				t.Fatalf("web evidence %s missing from tags: %s", field, asset.Tags)
+			}
+		}
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("web evidence was not routed to asset storage")
+	}
+}
+
 func TestAddResultAsyncRoutesOSINTOutputsToAssets(t *testing.T) {
 	drainResultBuffers(t)
 	taskOwnerCache.Store("task-osint", &taskOwnerEntry{

@@ -3,6 +3,7 @@ package engine
 import (
 	"net"
 	"net/url"
+	"sort"
 	"strings"
 
 	"github.com/TokEat/argus/scanner/structs"
@@ -52,8 +53,10 @@ func lineageChildKey(msg structs.OutputMessage) string {
 func deriveLineageParent(ctx *ScanContext, msg structs.OutputMessage, childKey string) string {
 	switch msg.Type {
 	case "Web", "Domain-Bind":
-		// url -> the ip:port that was HTTP-probed to obtain it (host:port, bare).
-		return bareHostPort(msg.URI)
+		// Prefer the resolved ip:port so domain-form Web results join the same
+		// port-discovery chain as IP-form results. Unresolved domains retain a
+		// domain parent instead of inventing an IP ancestor.
+		return webLineageParent(ctx, msg.URI)
 	case "PortScan", "Protocol", "ProtocolCheck", "Nmap":
 		// ip:port -> ip
 		return msg.IP
@@ -61,14 +64,14 @@ func deriveLineageParent(ctx *ScanContext, msg structs.OutputMessage, childKey s
 		// ip -> the scan-input segment (CIDR/IP range) it was enumerated from,
 		// so a host discovered by scanning "10.3.130.0/24" traces back to that
 		// segment as the lineage start, not to its own derived address. When the
-		// IP is not inside any segment input, fall back to a domain that resolved
-		// to it (bare-IP inputs keep the domain chain they already had).
+		// IP is not inside any segment input, prefer the scan seed domain that
+		// resolved to it (not only the first mapped subdomain).
 		if seg := inputSegmentForIP(ctx, msg.IP); seg != "" {
 			return seg
 		}
-		return firstDomainForIP(ctx, msg.IP)
-	case "Domain", "DNS-SubFinder", "DNS-Brute", "CDN-Domain", "Subdomain", "subdomain":
-		// subdomain -> the root input domain it belongs to.
+		return seedDomainForIP(ctx, msg.IP)
+	case "Domain", "DNS-SubFinder", "DNS-Brute", "CDN-Domain", "RealIP", "Subdomain", "subdomain":
+		// subdomain / resolved host -> the root input domain it belongs to.
 		return rootDomainSuffix(ctx, msg.Domain)
 	default:
 		return ""
@@ -87,6 +90,9 @@ func RecordLineageParent(ctx *ScanContext, msg structs.OutputMessage) {
 		return
 	}
 	parent := targetutil.NormalizeTarget(deriveLineageParent(ctx, msg, child))
+	if explicit := inputLineageParent(ctx, child); explicit != "" {
+		parent = explicit
+	}
 	if parent == "" || parent == "unknown" || parent == child {
 		return
 	}
@@ -115,7 +121,37 @@ func LineageSourceFor(ctx *ScanContext, msg structs.OutputMessage) string {
 	if ok && parent != "" {
 		return parent
 	}
+	if parent := inputLineageParent(ctx, child); parent != "" {
+		return parent
+	}
 	return targetutil.NormalizeTarget(deriveLineageParent(ctx, msg, child))
+}
+
+func webLineageParent(ctx *ScanContext, raw string) string {
+	hostPort := bareHostPort(raw)
+	host, _, err := net.SplitHostPort(hostPort)
+	if err != nil || host == "" || net.ParseIP(host) != nil {
+		return hostPort
+	}
+	if ctx != nil {
+		ctx.IPDomainMapLock.Lock()
+		var ips []string
+		for ip, domains := range ctx.IPDomainMap {
+			for _, domain := range domains {
+				if strings.EqualFold(domain, host) {
+					ips = append(ips, ip)
+					break
+				}
+			}
+		}
+		ctx.IPDomainMapLock.Unlock()
+		if len(ips) > 0 {
+			sort.Strings(ips)
+			_, port, _ := net.SplitHostPort(hostPort)
+			return net.JoinHostPort(ips[0], port)
+		}
+	}
+	return host
 }
 
 // bareHostPort returns "host:port" for a URL with default ports filled in,
@@ -172,24 +208,134 @@ func inputSegmentForIP(ctx *ScanContext, ip string) string {
 	return ""
 }
 
-// rootDomainSuffix returns the longest input target that is a proper suffix of
-// domain (i.e. the root domain the subdomain was enumerated from).
+// seedDomainForIP returns the scan seed that resolved to ip. A mapped
+// subdomain is lifted to the longest matching input host so later server-side
+// origin checks can join RootTask.original_targets.
+func seedDomainForIP(ctx *ScanContext, ip string) string {
+	if ctx == nil || ip == "" {
+		return ""
+	}
+	ctx.IPDomainMapLock.Lock()
+	mapped := append([]string{}, ctx.IPDomainMap[ip]...)
+	ctx.IPDomainMapLock.Unlock()
+	bestInput := ""
+	for _, domain := range mapped {
+		host := normalizeLineageScanHost(domain)
+		if host == "" || net.ParseIP(host) != nil {
+			continue
+		}
+		for _, target := range ctx.Config.Targets {
+			inputHost := inputScanHost(target)
+			if inputHost == "" {
+				continue
+			}
+			if (host == inputHost || strings.HasSuffix(host, "."+inputHost)) && len(inputHost) > len(bestInput) {
+				bestInput = inputHost
+			}
+		}
+	}
+	if bestInput != "" {
+		return bestInput
+	}
+	if domain := firstDomainForIP(ctx, ip); domain != "" {
+		if root := rootDomainSuffix(ctx, domain); root != "" {
+			return root
+		}
+		return domain
+	}
+	return ""
+}
+
+// rootDomainSuffix returns the longest input host that is a proper suffix of
+// domain (i.e. the root domain the subdomain was enumerated from). URL and
+// host:port inputs contribute their hostname; CIDR/IP-range/bare-IP inputs do
+// not, so a derived host is never attached to a segment seed.
 func rootDomainSuffix(ctx *ScanContext, domain string) string {
 	if ctx == nil || domain == "" {
 		return ""
 	}
+	domain = normalizeLineageScanHost(domain)
+	if domain == "" || net.ParseIP(domain) != nil {
+		return ""
+	}
 	best := ""
 	for _, target := range ctx.Config.Targets {
-		target = strings.TrimSpace(target)
-		if target == "" || strings.Contains(target, "/") {
+		host := inputScanHost(target)
+		if host == "" || domain == host {
 			continue
 		}
-		if domain == target {
-			continue
-		}
-		if strings.HasSuffix(domain, "."+target) && len(target) > len(best) {
-			best = target
+		if strings.HasSuffix(domain, "."+host) && len(host) > len(best) {
+			best = host
 		}
 	}
 	return best
+}
+
+func inputScanHost(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if strings.Contains(raw, "/") && !strings.Contains(raw, "://") {
+		return ""
+	}
+	if !strings.Contains(raw, "://") && strings.Count(raw, "-") == 1 {
+		parts := strings.Split(raw, "-")
+		if net.ParseIP(strings.TrimSpace(parts[0])) != nil && net.ParseIP(strings.TrimSpace(parts[1])) != nil {
+			return ""
+		}
+	}
+	host := normalizeLineageScanHost(raw)
+	if host == "" || net.ParseIP(host) != nil {
+		return ""
+	}
+	return host
+}
+
+func normalizeLineageScanHost(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if strings.Contains(raw, "://") {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return ""
+		}
+		raw = u.Hostname()
+	} else if host, _, err := net.SplitHostPort(raw); err == nil {
+		raw = host
+	}
+	raw = strings.TrimPrefix(raw, "[")
+	raw = strings.TrimSuffix(raw, "]")
+	raw = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
+	if ip := net.ParseIP(raw); ip != nil {
+		return ip.String()
+	}
+	return raw
+}
+
+// Redirect/protocol correction may change scheme/port. Metadata continuation
+// is valid only for the same input host and a single unambiguous parent. This
+// does not authorize requests: probe-session boundaries still govern requests.
+func inputLineageParent(ctx *ScanContext, child string) string {
+	if parent := ctx.Config.InputLineageParents[child]; parent != "" {
+		return parent
+	}
+	u, err := url.Parse(child)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	parent := ""
+	for raw, candidate := range ctx.Config.InputLineageParents {
+		input, err := url.Parse(raw)
+		if err != nil || !strings.EqualFold(strings.TrimSuffix(input.Hostname(), "."), strings.TrimSuffix(u.Hostname(), ".")) {
+			continue
+		}
+		if parent != "" && parent != candidate {
+			return ""
+		}
+		parent = candidate
+	}
+	return parent
 }

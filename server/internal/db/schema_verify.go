@@ -15,6 +15,7 @@ type schemaTableSpec struct {
 
 func schemaTableSpecs() []schemaTableSpec {
 	return []schemaTableSpec{
+		{Table: "crawl_site_candidates", Columns: []string{"tenant_id", "project_id", "scan_status", "scan_reason", "scan_batch_id", "scan_task_id"}, Indexes: []string{"idx_crawl_site_candidates_scan_status"}},
 		{
 			Table:   "schema_migrations",
 			Columns: []string{"version", "name", "checksum", "applied_at"},
@@ -317,8 +318,8 @@ func schemaTableSpecs() []schemaTableSpec {
 		},
 		{
 			Table:   "assets",
-			Columns: []string{"project_id", "tags", "cdn", "status", "owner_id", "cred_id", "source", "updated_at"},
-			Indexes: []string{"idx_asset_dedupe", "idx_assets_task_id", "idx_assets_status"},
+			Columns: []string{"project_id", "tags", "cdn", "status", "taint_status", "taint_reason", "owner_id", "cred_id", "source", "updated_at"},
+			Indexes: []string{"idx_asset_dedupe", "idx_assets_task_id", "idx_assets_status", "idx_assets_taint_status"},
 		},
 		{
 			Table:   "credentials",
@@ -441,7 +442,7 @@ func schemaTableSpecs() []schemaTableSpec {
 		},
 		{
 			Table:   "cloud_scaling_policies",
-			Columns: []string{"tenant_id", "cloud_account_id", "name", "enabled", "min_instances", "max_instances", "scale_up_threshold", "scale_down_threshold", "cooldown_seconds", "instance_ttl_minutes", "spot_strategy", "max_spot_price", "user_data_template", "last_scale_action"},
+			Columns: []string{"tenant_id", "cloud_account_id", "name", "enabled", "min_instances", "max_instances", "agent_workers", "scale_up_threshold", "scale_down_threshold", "cooldown_seconds", "instance_ttl_minutes", "spot_strategy", "max_spot_price", "user_data_template", "last_scale_action"},
 			Indexes: []string{"idx_cloud_policies_tenant", "idx_cloud_policies_account", "idx_cloud_policies_enabled"},
 		},
 		{

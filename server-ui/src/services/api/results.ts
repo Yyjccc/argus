@@ -76,6 +76,22 @@ export async function getFingerprintGroups(params: ResultPageParams): Promise<AP
     return request.get('/fingerprints', { params: { ...buildResultParams(params), group_by: 'product' } });
 }
 
+export async function getFingerprintGroupTargets(params: ResultPageParams & { productName: string; includeEvidence?: boolean }): Promise<API.PagedResponse<API.FingerprintGroupTarget>> {
+    const query: Record<string, string | number> = {
+        ...buildResultParams(params),
+        product_name: params.productName,
+    };
+    if (params.includeEvidence) query.include_evidence = 1;
+    return request.get('/fingerprints/targets', { params: query });
+}
+
+export async function getFingerprintTargetEvidence(id: number, params?: { taskId?: string; projectId?: string }): Promise<API.FingerprintTargetEvidence> {
+    const query: Record<string, string> = {};
+    if (params?.taskId) query.task_id = params.taskId;
+    if (params?.projectId) query.project_id = params.projectId;
+    return request.get(`/fingerprints/${encodeURIComponent(id)}/evidence`, { params: query });
+}
+
 export async function getAssetLineage(projectId: string, assetId: number): Promise<API.AssetLineageResponse> {
     return request.get(`/assets/${assetId}/lineage`, { params: { project_id: projectId } });
 }
@@ -163,10 +179,38 @@ export async function listSensitiveFindings(params?: {
     return request.get('/sensitive-findings', { params: query });
 }
 
-export async function getProfiles(page: number = 1, pageSize: number = 50, search: string = '', projectId?: string): Promise<API.PaginatedResponse<API.Profile>> {
-    const params: Record<string, string | number> = { page, page_size: pageSize, search };
-    if (projectId) params.project_id = projectId;
-    return request.get('/profiles', { params });
+export interface ProfileListParams {
+    page?: number;
+    pageSize?: number;
+    search?: string;
+    projectId?: string;
+    groupBy?: API.ProfileGroupBy;
+    port?: string;
+}
+
+export async function getProfiles<T = API.Profile>(params: ProfileListParams = {}): Promise<API.ProfileListResponse<T>> {
+    const query: Record<string, string | number> = {
+        page: params.page ?? 1,
+        page_size: params.pageSize ?? 20,
+    };
+    if (params.search) query.search = params.search;
+    if (params.projectId) query.project_id = params.projectId;
+    if (params.groupBy && params.groupBy !== 'host') query.group_by = params.groupBy;
+    if (params.port) query.port = params.port;
+    return request.get('/profiles', { params: query });
+}
+
+export async function getProfileMembers(params: ProfileListParams & { key: string }): Promise<API.PagedResponse<API.ProfileMember>> {
+    const query: Record<string, string | number> = {
+        page: params.page ?? 1,
+        page_size: params.pageSize ?? 20,
+        group_by: params.groupBy || 'host',
+        key: params.key,
+    };
+    if (params.search) query.search = params.search;
+    if (params.projectId) query.project_id = params.projectId;
+    if (params.port) query.port = params.port;
+    return request.get('/profiles/members', { params: query });
 }
 
 export async function getDomains(params?: ResultPageParams): Promise<API.PagedResponse<API.Domain>> {
@@ -174,7 +218,7 @@ export async function getDomains(params?: ResultPageParams): Promise<API.PagedRe
 }
 
 const exportReportBlob = async (
-    kind: 'vulns' | 'assets' | 'fingerprints',
+    kind: 'vulns' | 'assets' | 'fingerprints' | 'scan-workbook',
     projectId?: string,
     taskId?: string,
     assetKind?: string,
@@ -200,4 +244,8 @@ export async function exportAssets(projectId?: string, taskId?: string, kind?: s
 
 export async function exportFingerprints(projectId?: string, taskId?: string, search?: string, source?: string): Promise<Blob> {
     return exportReportBlob('fingerprints', projectId, taskId, undefined, { search, source });
+}
+
+export async function exportScanWorkbook(projectId?: string, taskId?: string): Promise<Blob> {
+    return exportReportBlob('scan-workbook', projectId, taskId);
 }

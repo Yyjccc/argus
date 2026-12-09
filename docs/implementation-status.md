@@ -64,7 +64,7 @@
 | 结果查询 | 漏洞、资产、指纹、融合画像接口 | `server/internal/api/router.go` |
 | 统计接口 | 首页五维统计 + 趋势 / 严重度 / 任务结果统计 / 最近高危漏洞 | `server/internal/api/router.go` `server/internal/db/stats.go` |
 | WebSocket Hub | 结果批量写入与 EXP 执行状态的服务端广播 | `server/internal/api/ws.go` |
-| 报表导出 | 漏洞 / 资产 / 指纹 CSV 导出 | `server/internal/api/router.go` `server/internal/api/handler_results.go` |
+| 报表导出 | 漏洞 / 资产 / 指纹 CSV 导出；扫描结果五表 `.xlsx` 导入（接入 `POST /projects/import`）与导出。合并已有漏洞时保留项目中的处置状态，新漏洞使用工作簿中的状态 | `server/internal/api/routes.go` `server/internal/api/handler_results.go` `server/internal/api/handler_scan_workbook*.go` `server/internal/scanworkbook` |
 | 系统管理 | 用户 CRUD、MCP 接入治理、构建产物列表、Agent 日志查询、Agent 日志告警与归档 | `server/internal/api/router.go` |
 | AI Copilot | 全局 AI 助手、多轮对话、流式输出、在线/离线 Agent 上下文感知 | `server/internal/ai/` `server/internal/api/ai_handlers.go` |
 | AI 工具链 (Tool Calling) | Nuclei 文档检索、知识库查询、POC / EXP 分析审查、执行诊断、节点容量分析 | `server/internal/ai/tools_builtins.go` `server/internal/api/ai_tools.go` |
@@ -120,8 +120,8 @@
 | Dashboard | 基础概览、真实趋势/严重度/任务结果/高危漏洞统计、WebSocket heartbeat 与重连刷新可用 |
 | NodeManagement | 节点状态、标签、负载、空闲槽位展示可用 |
 | TaskManagement | 任务创建 / 查询 / 暂停 / 恢复 / 停止 / 归档可用；详情页支持增加批次、更新配置、批次暂停/恢复/停止/重试/归档，以及查看不可变 Attempt 历史 |
-| TaskResults | 漏洞 / 资产 / 指纹结果查看可用 |
-| ProfilesView | 融合画像查询可用 |
+| TaskResults | 漏洞 / 资产 / 指纹结果查看；支持结果筛选、指纹成员与证据分页、资产血缘和 XLSX 导出 |
+| ProfilesView | 融合画像支持按主机、漏洞、指纹、Web 和端口分组，提供搜索与成员分页 |
 | POC / Finger / Workflow / Dir / EXP 配置页 | 可视化 CRUD 可用，已接入在线调试、AI 辅助增强与 EXP Builder |
 | UserManagement | 可用 |
 | ProjectManagement | 项目 viewer / operator / owner 成员分配已接入 |
@@ -189,7 +189,7 @@
 | 任务与队列 | `GET/POST/DELETE /tasks`、`POST /tasks/preview-selector`、`POST /tasks/:id/risk-validation/preview`、`POST /tasks/:id/risk-validation`、`POST /tasks/:id/pause|resume|stop|cancel|retry|append`、`GET /tasks/:id/config-revisions`、`PUT /tasks/:id/config`、`GET /tasks/:id/batches`、`POST /tasks/:id/batches/:batch_id/pause|resume|stop|retry`、`DELETE /tasks/:id/batches/:batch_id`、`GET /queue/depth` | RootTask / TaskBatch / Attempt 创建、调度选择器预览、任务与批次生命周期控制、幂等增加批次、幂等任务级重试、幂等单批次重试和队列深度查询；风险验证预览是 viewer 可用的只读 POST，可用 Workflow 或指定已审核 POC 生成带版本、内容哈希、预计请求量及二次确认提示的计划；执行是 operator 变更操作，必须提交未过期计划和授权确认，高风险二次确认后才创建不自动重试的精确 POC Batch；任务停止以 `stop` 为规范接口并保留 `cancel` 兼容别名；`append` 在任务行锁内去重并扩展当前 Project Scope/SeedTargets，可选 Key 将首次 Batch/Attempt/计数冻结为可重放结果且重放不再次入队；任务与批次 `retry` 的可选 Key 都只允许首次提交追加并派发 Attempt，HTTP 重放只投影首次 Attempt 当前投递状态；任务与批次 `DELETE` 均为保留结果的终态归档；普通资产批次重试使用当前配置/规则，风险验证批次仅在规则版本不变时复用原确认快照；所有控制接口校验租户与项目归属，变更接口写审计 |
 | 项目与成员 | `/projects*`、`GET/PUT /projects/:id/members` | 项目 CRUD、viewer/operator/owner 成员维护、任务与结果访问校验；旧 `user_ids` 请求兼容为 operator |
 | Server 资产发现 | Provider 查询与项目历史/导出；`GET /asset-discovery/notebook-items`；项目 Notebook GET/PATCH/remove/restore、快照归档、分发 preview/materialize | operator 及以上在已授权项目内使用当前租户已批准的 Provider 配置执行有界查询，并可从持久化快照归档 1–100 个项目级候选目标；viewer 可读取项目列表或只聚合当前账号实际可访问项目的 Notebook。列表支持目标/标签/状态筛选；operator 可维护标签、备注并软移除/恢复，全部对象级写入与关联 item 的脱敏审计同事务，removed 条目不能进入新分发。分发确认要求 Idempotency-Key 与未过期 plan hash，原子保存 intent/result、扩展 Scope/SeedTargets、创建追加式 TaskBatch/Attempt 并写审计，提交后才派发；凭据、原始幂等键、备注/标签正文和 Provider 原始响应不进入审计或确认响应 |
-| 统计、结果与画像 | `/stats*`、`/vulns`、`/assets`、`/fingerprints`、`/profiles`、`/reports/export/{vulns,assets,fingerprints}` | 统计聚合、结果查询、画像聚合、三类 CSV 导出 |
+| 统计、结果与画像 | `/stats*`、`/vulns`、`/assets`、`/fingerprints`、`/profiles`、`/reports/export/{vulns,assets,fingerprints,scan-workbook}`、`POST /projects/import` | 统计聚合、结果查询、画像聚合、三类 CSV 导出；本平台扫描结果 `.xlsx` 导入与同格式导出 |
 | 节点与 Agent 指令 | `GET /nodes`、`POST /nodes/:id/revoke-token`、`GET /agents/:id/commands`、`GET /agents/:id/logs` | 节点列表、Agent session 主动吊销、Agent session 绑定命令轮询、Agent 日志筛选查询 |
 | Arsenal 与规则 | `/arsenals/:type`、`/arsenals/manifest`、`/arsenals/db*`、审批/回滚/删除接口 | 原始规则 CRUD、审批、回滚、Manifest、`rule_version`、Agent SQLite DB 同步 |
 | Yaksha EXP Workspace | `/exps*`、`/exp-assets*`、`/exp-runs*`、`/exp-egress-routes*` | 单文件 Yaklang EXP、不可变 Revision、依赖闭包、版本化 Asset、Fixture 验收、inspect/validate/test/debug/run、按哈希发布、活动版本回滚、Agent 原生出口与完整运行审计；生产对象存储为私有 MinIO |

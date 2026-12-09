@@ -122,6 +122,47 @@ func TestGetAssetsServiceAndTitleFilter(t *testing.T) {
 	}
 }
 
+func TestGetAssetsTitleFilterHandlesCommasAndNulls(t *testing.T) {
+	store, projectID, rootID := assetFilterFixture(t)
+	_ = store
+	base := "/assets?project_id=" + projectID + "&task_id=" + rootID
+
+	// Title containing a comma must survive as one CSV-quoted value.
+	commaTitle := db.Asset{TenantID: "tenant-a", ProjectID: projectID, TaskID: "af-attempt", RootTaskID: rootID, Target: "https://comma.example", Protocol: "Web", Title: "Dashboard, Main Portal", Service: "nginx"}
+	if err := store.Create(&commaTitle).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Unknown (empty) title must be retained when excluding a known title.
+	untitled := db.Asset{TenantID: "tenant-a", ProjectID: projectID, TaskID: "af-attempt", RootTaskID: rootID, Target: "https://untitled.example", Protocol: "Web", Service: "nginx"}
+	if err := store.Create(&untitled).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// Exclude the comma title via a quoted CSV value: everything else stays.
+	if page := assetPageForTest(t, invokeTaskResultHandler(t, base+"&title=%21%22Dashboard%2C%20Main%20Portal%22", getAssets)); page.Total != 4 {
+		t.Fatalf("quoted comma title exclude wrong: %+v", page)
+	}
+	// Include must also match the quoted comma title exactly.
+	if page := assetPageForTest(t, invokeTaskResultHandler(t, base+"&kind=web&title=%22Dashboard%2C%20Main%20Portal%22", getAssets)); page.Total != 1 || page.Items[0].Target != "https://comma.example" {
+		t.Fatalf("quoted comma title include wrong: %+v", page)
+	}
+	// Excluding a real title keeps the untitled (NULL) row.
+	if page := assetPageForTest(t, invokeTaskResultHandler(t, base+"&kind=web&title=!Travel%20Blog", getAssets)); !containsString(assetTargets(page), "https://untitled.example") {
+		t.Fatalf("NULL title dropped by exclude: %+v", page)
+	}
+}
+
+func TestPaginateResultQueryClampsBeyondLastPage(t *testing.T) {
+	_, projectID, _ := assetFilterFixture(t)
+	// Excluding "Travel Blog" leaves 2 rows (A + C). page_size=1 → last page 2.
+	// Requesting page 9 must fall back to page 2 instead of returning an empty page.
+	recorder := invokeTaskResultHandler(t, "/assets?project_id="+projectID+"&title=!Travel%20Blog&page=9&page_size=1", getAssets)
+	page := assetPageForTest(t, recorder)
+	if page.Page != 2 || len(page.Items) != 1 || page.Total != 2 {
+		t.Fatalf("page clamp wrong: page=%d items=%d total=%d", page.Page, len(page.Items), page.Total)
+	}
+}
+
 func TestGetAssetsFingerprintFilter(t *testing.T) {
 	_, projectID, rootID := assetFilterFixture(t)
 	base := "/assets?project_id=" + projectID

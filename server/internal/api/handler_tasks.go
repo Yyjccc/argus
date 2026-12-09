@@ -172,12 +172,7 @@ func createTask(c *gin.Context) {
 	// 调度策略：空值继承全局默认（生产默认 controller_push，可用
 	// ARGUS_DISPATCH_STRATEGY_DEFAULT 覆盖；测试可强制 agent_claim）。
 	dispatchStrategy := scanpolicy.NormalizeDispatchStrategy(scanpolicy.DispatchStrategy(strings.TrimSpace(req.DispatchStrategy)), scanpolicy.DefaultDispatchStrategy())
-	var batches []targetBatchGroup
-	if dispatchStrategy == scanpolicy.DispatchStrategyControllerPush {
-		batches = groupAndBatchTargetsForDispatch(targets, targetMode, dispatchStrategy, dispatchFreeSlots(userRules))
-	} else {
-		batches = groupAndBatchTargets(targets, targetMode)
-	}
+	batches := groupAndBatchTargetsForDispatch(targets, targetMode, dispatchStrategy, dispatchFreeSlots(userRules))
 	ruleVersion := currentRuleVersionValue()
 	operatorID := currentUserID(c)
 	selectorJSON := mergeAgentSelector("{}", userSelector)

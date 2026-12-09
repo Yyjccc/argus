@@ -65,6 +65,8 @@ Argus 当前采用典型的 `Control Plane + Data Plane` 结构：
 
 ### 结果存储层
 
+链路溯源（`/assets|vulns|fingerprints/:id/lineage`）以 `RootTask.original_targets` 为权威输入做终点校验：链路起点必须匹配其中一行（URL 归一化等价、网段/范围包含派生 IP、或经真实域名/解析节点回溯到根域），匹配成功返回 `complete=true, origin_matched=true` 并在起点展示原始输入行；匹配不到时返回 `complete=false` 与断链原因，派生 IP 不再被伪装成输入起点。`Web/Domain-Bind` 的父节点优先取解析出的 `ip:port`，缺 `IPAlive` 时通过 `RealIP` 关系补上 `domain → resolution → IP` 边；从 Web 内容提取的关联站点走 `GET /api/v1/crawl-site-candidates/:id/lineage`，沿 `SourceURL → 来源 Web → 原始输入` 回溯。资产结果过滤支持标题/服务/指纹的 CSV 引号值排除（NULL/空标题不会被误删），分页对越界页收敛到过滤后的最后一个有效页。
+
 当前数据库模型位于 `server/internal/db/db.go`，采用三层结果模型：
 
 - `Asset`
@@ -199,6 +201,12 @@ network zone 由 Server 使用数据库中的 Agent 标签和每个规范目标�
 
 失败、超时、Agent 掉线或 Spot 回收需要再次执行时，Server 会先终结原 Attempt 并保留执行 Agent、开始/结束时间、配置/规则版本和失败原因，再原子追加新的 Attempt；新 Attempt 使用当前任务配置修订与当前规则版本。队列发布失败只恢复同一个尚未执行的 Attempt，不会虚增历史。
 
+任务创建与追加目标使用同一容量感知切批：按目标类型分组后，以 `floor(n/空闲兼容槽位)` 为批大小（最小 1，仍受各类型上限约束），20 个域名在 15 个空闲槽位下会形成 20 个可并行 Attempt，后续解析/端口/Web/指纹阶段可在不同 Agent 上流水线交叠。切批只影响调度粒度，Coverage 复用仍按目标级 WorkKey 生效，内容身份不变。
+
+Dispatch Controller 每轮在路由前执行动态再切分（`rebalanceDispatching`）：当选择器匹配的空闲槽位多于当前待运行 Attempt 时，把尚未路由、尚未开始（`agent_id/routed_agent_id/stream_msg_id` 全空）的大批次在事务内拆小，新 Batch 拿新的 sequence，RootTask `total_chunks` 同步增加并写 `dispatch_rebatch` 审计；已路由、已运行、已有结果或进入重试链的批次不重排，每轮新增上限 64，避免网段类目标形成调度风暴。拆分保持目标并集不变，不产生重复扫描。
+
+Agent 本身是通用 worker 池：一个 Agent 可同时执行任意任务类型（资产发现/风险验证/凭据验证），容量由注册时的 `capacity`（worker 数）约束，`target_type` 默认 `all`，不存在按任务类型的槽位互斥。
+
 补充链路：
 
 - 死节点恢复：由 `server/cmd/argus-server/main.go` 周期扫描掉线节点并重入队
@@ -248,8 +256,9 @@ network zone 由 Server 使用数据库中的 Agent 标签和每个规范目标�
 
 ### 已实现并接入主链路
 
-- **AutoScaler 决策循环**：在 `main.go` 中启动，每 30 秒评估队列深度与伸缩策略
-  - Scale Up：队列积压 > threshold 且 实例数 < max → 创建 ECS 实例
+- **AutoScaler 决策循环**：在 `main.go` 中启动，每 30 秒评估可运行工作供能与伸缩策略
+  - 需求口径：按租户统计每个稳定 Batch 最新 Attempt 的待运行数（`Pending/Dispatching/Recovered`）与真实空闲槽位（`Σ max(0, capacity-running_tasks)`），不再用“每 256 目标一台实例”的旧估算
+  - Scale Up：`待运行 Attempt − 空闲槽位` 为正时按 `agent_workers`（0 时保守按 4）折算实例数；全部节点饱和时即使目标数低于 `scale_up_threshold` 也会扩容，仍有空闲槽位时阈值作为成本闸门；`max=0`、单轮≤10、冷却期照常生效
   - Scale Down：队列空闲 且 存在闲置实例 且 实例数 > min → 销毁实例
   - 冷却期机制防止扩缩容震荡
 - **实例对账协程**：每 5 分钟对比 DB 中 Running 实例与云端实际状态
@@ -261,6 +270,7 @@ network zone 由 Server 使用数据库中的 Agent 标签和每个规范目标�
 - **云管控 REST API**：覆盖凭证、策略、实例、OSS 分发、价格推荐、权限检查和一键配置
 - **Provider 注册表模式**：aliyun 包在 `init()` 中自注册，`cloud` 包不直接导入 Provider 子包
 - **Spot 实例支持**：Agent 启动时自动激活 `StartSpotTerminationListener`（检测 `ARGUS_SPOT=1` 或 `cloud=...` 标签）
+- **单实例容量显式化**：策略 `agent_workers`（用户可选，0=Agent 按 CPU 自动）在 Cloud-Init 中渲染为 `--workers`，使扩容估算与实际 Agent 容量使用同一假设
 
 ### 当前限制
 

@@ -4,8 +4,10 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -39,44 +41,125 @@ func (p sentinelPusher) PushSubTaskToAgent(ctx context.Context, agentID string, 
 	return p.queue.PushToAgentQueue(ctx, agentID, pbSub)
 }
 
-func resolveOutboundHost() (string, error) {
-	conn, err := net.Dial("udp", "8.8.8.8:80")
+// cloudMetadataPublicIPURLs 是各云厂商实例元数据中的公网地址接口。
+// 阿里云用 100.100.100.200 的 eipv4/public-ipv4；AWS 用链路本地 IMDS。
+// 显式 ARGUS_PUBLIC_IP 仍然优先，这些地址只用于自动探测。
+var cloudMetadataPublicIPURLs = []string{
+	"http://100.100.100.200/latest/meta-data/eipv4",
+	"http://100.100.100.200/latest/meta-data/public-ipv4",
+	"http://169.254.169.254/latest/meta-data/public-ipv4",
+}
+
+func cloudMetadataHTTPClient() *http.Client {
+	return &http.Client{Timeout: 2 * time.Second}
+}
+
+// lookupPublicIPFromURLs 从实例元数据读取公网 IP。返回值必须是公网单播地址，
+// 内网、环回、链路本地和空响应都会被跳过。
+func lookupPublicIPFromURLs(client *http.Client, urls []string) (string, error) {
+	if client == nil {
+		client = cloudMetadataHTTPClient()
+	}
+	var errs []string
+	for _, raw := range urls {
+		req, err := http.NewRequest(http.MethodGet, raw, nil)
+		if err != nil {
+			errs = append(errs, err.Error())
+			continue
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			errs = append(errs, err.Error())
+			continue
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 64))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			errs = append(errs, readErr.Error())
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			errs = append(errs, fmt.Sprintf("%s: HTTP %d", raw, resp.StatusCode))
+			continue
+		}
+		ip := strings.TrimSpace(string(body))
+		if !isPublicAdvertiseHost(ip) {
+			errs = append(errs, fmt.Sprintf("%s: not a public advertise address", raw))
+			continue
+		}
+		return ip, nil
+	}
+	if len(errs) == 0 {
+		return "", fmt.Errorf("no cloud metadata public-IP endpoints configured")
+	}
+	return "", fmt.Errorf("cloud metadata public IP not found: %s", strings.Join(errs, "; "))
+}
+
+func lookupCloudPublicIP() (string, error) {
+	return lookupPublicIPFromURLs(cloudMetadataHTTPClient(), cloudMetadataPublicIPURLs)
+}
+
+// resolvePublicAdvertiseHost 自动获取控制面公网地址，供 Cloud-Init 回连。
+// 优先读云平台元数据中的 EIP/公网 IP；其次才用本机出网源地址，且必须是公网地址。
+// 内网网卡地址（例如 172.31.x）不能作为跨 VPC / 公网竞价实例的回连地址。
+func resolvePublicAdvertiseHost() (string, error) {
+	if ip, err := lookupCloudPublicIP(); err == nil {
+		return ip, nil
+	} else {
+		log.Printf("[Cloud] metadata public IP unavailable: %v", err)
+	}
+
+	conn, err := net.DialTimeout("udp", "8.8.8.8:80", 2*time.Second)
 	if err == nil {
 		defer conn.Close()
-		if udpAddr, ok := conn.LocalAddr().(*net.UDPAddr); ok && udpAddr.IP != nil && !udpAddr.IP.IsUnspecified() {
+		if udpAddr, ok := conn.LocalAddr().(*net.UDPAddr); ok && isPublicAdvertiseHost(udpAddr.IP.String()) {
 			return udpAddr.IP.String(), nil
 		}
 	}
 
-	hostname, hostErr := os.Hostname()
-	if hostErr == nil {
-		hostname = strings.TrimSpace(hostname)
-		if hostname != "" && hostname != "localhost" {
-			return hostname, nil
-		}
-	}
-
-	if err != nil {
-		return "", err
-	}
-	return "", fmt.Errorf("unable to resolve advertise host from network interfaces")
+	return "", fmt.Errorf("unable to auto-detect a public advertise address; set ARGUS_PUBLIC_IP")
 }
 
-func isRoutableAdvertiseHost(host string) bool {
+// resolveOutboundHost 保留给既有调用；Cloud-Init 回连改走 resolvePublicAdvertiseHost。
+func resolveOutboundHost() (string, error) {
+	return resolvePublicAdvertiseHost()
+}
+
+func isSharedAddressSpace(ip net.IP) bool {
+	ip4 := ip.To4()
+	if ip4 == nil {
+		return false
+	}
+	// RFC 6598 CGNAT 100.64.0.0/10，避免把元数据链路或共享地址空间当成公网回连地址。
+	return ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127
+}
+
+// isPublicAdvertiseHost 判断地址能否作为公网 Agent 的回连目标。
+// 显式环境变量仍可写内网地址；自动探测路径必须拒绝私网、环回和链路本地地址。
+func isPublicAdvertiseHost(host string) bool {
 	host = strings.TrimSpace(strings.Trim(host, "[]"))
 	if host == "" || host == "0.0.0.0" || host == "::" || strings.EqualFold(host, "localhost") {
 		return false
 	}
 	ip := net.ParseIP(host)
-	if ip != nil && (ip.IsUnspecified() || ip.IsLoopback()) {
+	if ip == nil {
+		// 允许显式配置的主机名；短主机名（如 ECS 实例名）不能当作公网地址。
+		return strings.Contains(host, ".")
+	}
+	if ip.IsUnspecified() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsPrivate() || isSharedAddressSpace(ip) {
 		return false
 	}
 	return true
 }
 
+func isRoutableAdvertiseHost(host string) bool {
+	return isPublicAdvertiseHost(host)
+}
+
 func buildCloudAdvertiseAddrs(grpcPort int, apiAddr, publicIP, publicAPI string, detectHost func() (string, error)) (string, string, error) {
 	publicIP = strings.TrimSpace(publicIP)
 	publicAPI = strings.TrimSpace(publicAPI)
+	// 显式环境变量优先，即使写的是内网地址也尊重运维配置（同 VPC 部署仍然可用）。
 	if publicIP != "" {
 		grpcAddr := fmt.Sprintf("%s:%d", publicIP, grpcPort)
 		if publicAPI != "" {
@@ -89,10 +172,13 @@ func buildCloudAdvertiseAddrs(grpcPort int, apiAddr, publicIP, publicAPI string,
 	if err != nil {
 		return "", "", fmt.Errorf("parse api bind address %q: %w", apiAddr, err)
 	}
-	if !isRoutableAdvertiseHost(host) {
+	if !isPublicAdvertiseHost(host) {
 		host, err = detectHost()
 		if err != nil {
 			return "", "", fmt.Errorf("resolve advertise host: %w", err)
+		}
+		if !isPublicAdvertiseHost(host) {
+			return "", "", fmt.Errorf("detected advertise host %q is not a public address; set ARGUS_PUBLIC_IP", host)
 		}
 	}
 
@@ -466,7 +552,7 @@ func main() {
 			apiAddr,
 			os.Getenv("ARGUS_PUBLIC_IP"),
 			os.Getenv("ARGUS_PUBLIC_API"),
-			resolveOutboundHost,
+			resolvePublicAdvertiseHost,
 		)
 		if err != nil {
 			log.Fatalf("[Cloud] failed to determine routable advertise endpoints: %v. Set ARGUS_PUBLIC_IP or ARGUS_PUBLIC_API explicitly.", err)

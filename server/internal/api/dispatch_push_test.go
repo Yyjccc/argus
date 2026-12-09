@@ -25,24 +25,24 @@ func TestGroupAndBatchTargetsForDispatchFansOutAcrossFreeSlots(t *testing.T) {
 		targets = append(targets, fmt.Sprintf("10.0.0.%d", i+1))
 	}
 
-	// Pull model (or no free slots) keeps the pure grouping: 100 ip targets at
-	// batch size 50 -> 2 batches.
+	// Both pull and push consume the same capacity-aware work supply.
 	pull := groupAndBatchTargetsForDispatch(targets, taskTargetModeDirect, scanpolicy.DispatchStrategyAgentClaim, 15)
-	if len(pull) != 2 {
-		t.Fatalf("pull grouping should stay 2 batches, got %d", len(pull))
+	if len(pull) != 17 {
+		t.Fatalf("pull fan-out should produce 17 batches, got %d", len(pull))
 	}
 
-	// Push with 15 free slots fans out to ~ceil(100/15)=7 per batch.
+	// floor(100/15)=6 per batch produces 17 batches and does not leave slots
+	// idle merely because of a ceil rounding choice.
 	push := groupAndBatchTargetsForDispatch(targets, taskTargetModeDirect, scanpolicy.DispatchStrategyControllerPush, 15)
-	if len(push) < 13 || len(push) > 16 {
-		t.Fatalf("push fan-out with 15 free slots should produce ~15 batches, got %d", len(push))
+	if len(push) != 17 {
+		t.Fatalf("push fan-out with 15 free slots should produce 17 batches, got %d", len(push))
 	}
 	for _, g := range push {
 		if g.TargetType != "ip" {
 			t.Fatalf("fan-out must preserve target type, got %q", g.TargetType)
 		}
-		if len(g.Targets) > 7 {
-			t.Fatalf("fan-out chunk exceeded computed size 7, got %d", len(g.Targets))
+		if len(g.Targets) > 6 {
+			t.Fatalf("fan-out chunk exceeded computed size 6, got %d", len(g.Targets))
 		}
 	}
 
@@ -50,6 +50,19 @@ func TestGroupAndBatchTargetsForDispatchFansOutAcrossFreeSlots(t *testing.T) {
 	none := groupAndBatchTargetsForDispatch(targets, taskTargetModeDirect, scanpolicy.DispatchStrategyControllerPush, 0)
 	if len(none) != 2 {
 		t.Fatalf("push with no free slots should fall back to 2 batches, got %d", len(none))
+	}
+}
+
+func TestGroupAndBatchTargetsUsesAllAvailableSlots(t *testing.T) {
+	targets := make([]string, 20)
+	for i := range targets {
+		targets[i] = fmt.Sprintf("target-%d.example.test", i)
+	}
+	for _, strategy := range []scanpolicy.DispatchStrategy{scanpolicy.DispatchStrategyControllerPush, scanpolicy.DispatchStrategyAgentClaim} {
+		batches := groupAndBatchTargetsForDispatch(targets, taskTargetModeDirect, strategy, 15)
+		if len(batches) != 20 {
+			t.Fatalf("strategy=%s: 20 targets with 15 slots should allow 20 single-target batches, got %d", strategy, len(batches))
+		}
 	}
 }
 

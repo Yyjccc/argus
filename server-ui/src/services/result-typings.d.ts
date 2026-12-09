@@ -124,6 +124,8 @@ declare namespace API {
     Title: string;
     Service: string;
     Status?: string;
+    TaintStatus?: string;
+    TaintReason?: string;
     UpdatedAt?: string;
     CDN?: boolean;
     Tags?: string;
@@ -146,6 +148,8 @@ declare namespace API {
   interface AssetKindStats {
     total: number;
     web: number;
+    /** 被哨兵排除出可信 Web 计数、但保留证据的观察项数量 */
+    web_observations?: number;
     host_port: number;
     domain: number;
     resolution: number;
@@ -197,6 +201,10 @@ declare namespace API {
     AIConfidence: number;
     AIReason: string;
     AssetPromoted: boolean;
+    ScanStatus?: string;
+    ScanReason?: string;
+    ScanBatchID?: string;
+    ScanTaskID?: string;
     CreatedAt: string;
     UpdatedAt: string;
   }
@@ -222,12 +230,14 @@ declare namespace API {
   }
 
   interface FingerprintGroupTarget {
+    ID?: number;
     Target: string;
     MatchedURL?: string;
     RuleName: string;
     Source?: string;
     SourceLabel?: string;
     Evidence?: string;
+    HasEvidence?: boolean;
     CreatedAt?: string;
     UpdatedAt?: string;
   }
@@ -235,11 +245,17 @@ declare namespace API {
   interface FingerprintGroup {
     ProductName: string;
     TargetCount: number;
-    Targets: FingerprintGroupTarget[];
+    DistinctTargetCount?: number;
+    Targets?: FingerprintGroupTarget[];
     Sources?: string[];
     SourceLabels?: string[];
     FirstSeen?: string;
     LastSeen?: string;
+  }
+
+  interface FingerprintTargetEvidence {
+    ID: number;
+    Evidence: string;
   }
 
   interface FingerprintGroupStats {
@@ -259,6 +275,9 @@ declare namespace API {
 
   interface AssetLineageResponse {
     nodes: AssetLineageNode[];
+    complete?: boolean;
+    origin_matched?: boolean;
+    message?: string;
   }
 
   interface PortInfo {
@@ -281,5 +300,68 @@ declare namespace API {
     asset_count: number;
     fingerprint_count: number;
     vuln_count: number;
+  }
+
+  type ProfileGroupBy = 'host' | 'vuln' | 'fingerprint' | 'web' | 'port';
+
+  interface ProfileVulnGroup {
+    key: string;
+    plugin: string;
+    severity: string;
+    vuln_count: number;
+    target_count: number;
+    host_count: number;
+  }
+
+  interface ProfileFingerprintGroup {
+    key: string;
+    product_name: string;
+    hit_count: number;
+    target_count: number;
+    host_count: number;
+  }
+
+  interface ProfileWebGroup {
+    key: string;
+    host: string;
+    port: number;
+    title: string;
+    url: string;
+    transport: string;
+    service: string;
+    status_code: number;
+    asset_count: number;
+    fingerprint_count: number;
+    vuln_count: number;
+  }
+
+  interface ProfilePortGroup {
+    key: string;
+    port: number;
+    asset_count: number;
+    target_count: number;
+    host_count: number;
+  }
+
+  interface ProfileMember {
+    host: string;
+    target: string;
+    port: number;
+    title?: string;
+    url?: string;
+    service?: string;
+    protocol?: string;
+    plugin?: string;
+    severity?: string;
+    product_name?: string;
+    status?: string;
+  }
+
+  interface ProfileListResponse<T = Profile | ProfileVulnGroup | ProfileFingerprintGroup | ProfileWebGroup | ProfilePortGroup> {
+    data: T[];
+    page: number;
+    page_size: number;
+    total: number;
+    group_by?: ProfileGroupBy;
   }
 }
